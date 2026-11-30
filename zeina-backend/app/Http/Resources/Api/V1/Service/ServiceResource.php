@@ -19,8 +19,6 @@ class ServiceResource extends JsonResource
     public function toArray(Request $request): array
     {
         $media = $this->media->where('collection', 'service/icon')->first();
-        $priceObj = $this->getCustomerPrice();
-        $isStartingPrice = $priceObj ? $priceObj->is_fallback : true;
 
         $defaultAddressId = null;
         if (auth('sanctum')->check()) {
@@ -68,8 +66,8 @@ class ServiceResource extends JsonResource
             'base_price' => $this->base_price,
             'terms_ar' => $this->terms_ar,
             'terms_en' => $this->terms_en,
+            'duration' => null,
 
-            'duration' => ServiceDurationResource::make($this->whenLoaded('duration')),
             'rules' => ServiceRuleResource::make($this->whenLoaded('rules')),
             'reward_rule' => ($serviceRewardRule = \App\Models\RewardTasks::where('status', true)->where('rule_category', 'service')->where('service_id', $this->id)->first()) ? [
                 'id' => $serviceRewardRule->id,
@@ -82,9 +80,22 @@ class ServiceResource extends JsonResource
                 'frequency_type' => $serviceRewardRule->frequency_type ?? 'repeatable',
             ] : null,
             'child_age_groups' => ServiceChildAgeGroupResource::collection($this->childAgeGroups),
-            'coverages' => ServiceCoverageResource::collection($this->whenLoaded('coverages')),
-            'prices' => ServicePriceResource::collection($this->whenLoaded('priceRules')),
+            'options' => ServiceOptionResource::collection($this->options),
+            'service_zones' => \App\Http\Resources\Api\V1\ServiceZone\ServiceZoneResource::collection($this->serviceZones),
+            'service_zone_ids' => $this->serviceZones ? $this->serviceZones->pluck('id')->toArray() : [],
             'image' => $media ? MediaResource::make($media)->getFileUrl() : null,
+
+            'is_team_based' => $this->isTeamBased(),
+            'teams' => ($this->relationLoaded('teams') ? $this->teams : ($this->isTeamBased() ? $this->teams()->get() : collect()))->map(function ($t) {
+                return [
+                    'id' => $t->id,
+                    'name_ar' => $t->name_ar,
+                    'name_en' => $t->name_en,
+                    'code' => $t->code,
+                    'status' => $t->status,
+                    'members_count' => $t->relationLoaded('workers') ? $t->workers->count() : $t->workers()->count(),
+                ];
+            })->values()->all(),
 
             'preferred_workers' => $this->relationLoaded('preferred_workers')
                 ? WorkerResource::collection($this->preferred_workers)
@@ -95,17 +106,44 @@ class ServiceResource extends JsonResource
             'available_days' => $this->relationLoaded('schedules') && $this->schedules
                 ? $this->schedules->where('is_active', true)->pluck('day')->unique()->values()->toArray()
                 : [],
-            'available_shifts' => $this->relationLoaded('schedules') && $this->schedules
-                ? $this->schedules->where('is_active', true)->map(function ($s) {
-                    return [
-                        'start_time' => substr($s->start_time, 0, 5),
-                        'end_time' => substr($s->end_time, 0, 5),
-                    ];
-                })->unique(function ($item) {
-                    return $item['start_time'].'-'.$item['end_time'];
-                })->values()->toArray()
-                : [],
+            'available_shifts' => $this->getAvailableShifts(),
         ];
+    }
+
+    private function getAvailableShifts(): array
+    {
+        if (! $this->relationLoaded('schedules') || ! $this->schedules) {
+            return [];
+        }
+
+        $activeSchedules = $this->schedules->where('is_active', true);
+        if ($activeSchedules->isEmpty()) {
+            return [];
+        }
+
+        $uniqueShifts = $activeSchedules->map(function ($s) {
+            return [
+                'start_time' => substr($s->start_time, 0, 5),
+                'end_time' => substr($s->end_time, 0, 5),
+            ];
+        })->unique(function ($item) {
+            return $item['start_time'].'-'.$item['end_time'];
+        })->values();
+
+        // If there is only 1 schedule range and it spans the service's full daily operating window (>= 8 hours or matches service start/end),
+        // it represents daily working hours, NOT discrete shifts.
+        if ($uniqueShifts->count() === 1) {
+            $shift = $uniqueShifts->first();
+            $serviceStart = substr($this->start_time ?? '08:00', 0, 5);
+            $serviceEnd = substr($this->end_time ?? '20:00', 0, 5);
+
+            $durationMinutes = Carbon::parse($shift['start_time'])->diffInMinutes(Carbon::parse($shift['end_time']));
+            if (($shift['start_time'] === $serviceStart && $shift['end_time'] === $serviceEnd) || $durationMinutes >= 480) {
+                return [];
+            }
+        }
+
+        return $uniqueShifts->toArray();
     }
 
     private function getAvailableDates(): array

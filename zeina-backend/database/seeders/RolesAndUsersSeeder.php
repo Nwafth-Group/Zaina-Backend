@@ -20,15 +20,13 @@ class RolesAndUsersSeeder extends Seeder
         $permissions = [
             'users.view', 'users.create', 'users.edit', 'users.delete',
             'users.verify', 'users.reset-password',
-            'employees.view', 'employees.create', 'employees.edit',
+            'employees.view', 'employees.create', 'employees.edit', 'employees.delete',
             'roles.view', 'roles.create', 'roles.edit', 'roles.delete',
-            'bookings.view', 'bookings.edit', 'bookings.delete', 'location.edit',
-            'location.view', 'location.create', 'location.delete',
-            'countries.view', 'countries.create', 'countries.edit', 'countries.delete',
-            'governorates.view', 'governorates.create', 'governorates.edit', 'governorates.delete',
-            'cities.view', 'cities.create', 'cities.edit', 'cities.delete',
-            'areas.view', 'areas.create', 'areas.edit', 'areas.delete',
-            'providers.view', 'providers.create', 'providers.edit', 'providers.deactivate', 'provider_eligibility.edit',
+            'bookings.view', 'bookings.edit', 'bookings.delete',
+            'service_zones.view', 'service_zones.create', 'service_zones.edit', 'service_zones.delete',
+            'drivers.view', 'drivers.create', 'drivers.edit', 'drivers.delete',
+            'departure_points.view', 'departure_points.create', 'departure_points.edit', 'departure_points.delete',
+            'transport_dispatch.view', 'transport_dispatch.edit',
             
             // Services
             'services.view', 'services.create', 'services.edit', 'services.delete',
@@ -38,6 +36,9 @@ class RolesAndUsersSeeder extends Seeder
             
             // Workers
             'workers.view', 'workers.create', 'workers.edit', 'workers.delete',
+            
+            // Work Teams
+            'teams.view', 'teams.create', 'teams.edit', 'teams.delete',
             
             // Banners / Ads
             'banners.view', 'banners.create', 'banners.edit', 'banners.delete',
@@ -112,20 +113,53 @@ class RolesAndUsersSeeder extends Seeder
         );
         $superAdmin->assignRole($superAdminRole);
 
-        // ب. توليد 50 موظف عمليات (Operations)
-        // بنستخدم الـ Factory وبنجبر الـ type يكون operation
-        $operations = User::factory()->count(3)->create([
-            'type' => 'operation',
-            'job_title' => 'Operations Officer',
-        ]);
+        // ب. توليد موظفي عمليات (Operations)
+        $operations = [
+            [
+                'first_name' => 'خالد',
+                'last_name' => 'عادل إبراهيم',
+                'phone_number' => '01099000001',
+                'email' => 'ops1@zeina.com',
+                'password' => Hash::make('password'),
+                'verification_status' => 'approved',
+                'gender' => 'Male',
+                'type' => 'operation',
+                'job_title' => 'Operations Officer',
+                'status' => 'active',
+            ],
+            [
+                'first_name' => 'محمد',
+                'last_name' => 'سمير عبد الوهاب',
+                'phone_number' => '01099000002',
+                'email' => 'ops2@zeina.com',
+                'password' => Hash::make('password'),
+                'verification_status' => 'approved',
+                'gender' => 'Male',
+                'type' => 'operation',
+                'job_title' => 'Operations Officer',
+                'status' => 'active',
+            ],
+            [
+                'first_name' => 'أحمد',
+                'last_name' => 'عصام التوني',
+                'phone_number' => '01099000003',
+                'email' => 'ops3@zeina.com',
+                'password' => Hash::make('password'),
+                'verification_status' => 'approved',
+                'gender' => 'Male',
+                'type' => 'operation',
+                'job_title' => 'Operations Officer',
+                'status' => 'active',
+            ],
+        ];
 
-        // إسناد الدور لكل موظف عمليات
-        foreach ($operations as $op) {
+        foreach ($operations as $opData) {
+            $op = User::updateOrCreate(['phone_number' => $opData['phone_number']], $opData);
             $op->assignRole($operationRole);
         }
 
-        // ج. توليد 500 عميل (Customers)
-        // العملاء ما عندهم باسورد (بيدخلوا بـ OTP) ولا Job Title
+        // ج. توليد العملاء (Customers) - (مغلق بناءً على الطلب)
+        /*
         $customers = User::factory()->count(8)->create([
             'type' => 'customer',
             'password' => Hash::make('password'),
@@ -151,5 +185,6 @@ class RolesAndUsersSeeder extends Seeder
             ]
         );
         $testCustomer->assignRole($customerRole);
+        */
     }
 }

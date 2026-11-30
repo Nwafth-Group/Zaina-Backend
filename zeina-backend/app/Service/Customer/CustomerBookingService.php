@@ -10,6 +10,9 @@ use App\Models\CompanyInfo;
 use App\Models\Coupon;
 use App\Models\CustomerAddress;
 use App\Models\Service;
+use App\Models\ServiceOption;
+use App\Models\Team;
+use App\Models\Worker;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -31,13 +34,29 @@ class CustomerBookingService
         [$address, $service] = $this->validateAddressAndService($user, $data);
 
         $workersCount = $data['workers_count'] ?? null;
-        if ($service->service_code === 'DEEP_CLEANING') {
+        if ($service->isTeamBased()) {
+            $data['workers_count'] = $service->min_workers ?? 3;
+            $data['duration'] = $service->default_duration ?? 2;
+            $data['worker_gender'] = 'Male';
+        } elseif ($service->service_code === 'DEEP_CLEANING') {
             $data['workers_count'] = $service->min_workers ?? 6;
             $data['duration'] = $service->default_duration ?? 6;
             $genderOpts = $service->worker_gender_options ?? [];
             $data['worker_gender'] = in_array('Male', $genderOpts) ? 'Male' : (count($genderOpts) > 0 ? $genderOpts[0] : 'Male');
         } elseif ($service->service_code === 'BABYSITTER_HOURLY' || $service->service_code === 'DOMESTIC_HELPER_HOURLY' || $service->service_code === 'PEDICURE_MANICURE') {
             $data['worker_gender'] = 'Female';
+        } else {
+            // Worker-based specialized services (Services 6 to 11 when set to individual workers):
+            $genderOpts = $service->worker_gender_options ?? [];
+            if (empty($data['workers_count'])) {
+                $data['workers_count'] = $service->min_workers ?? 1;
+            }
+            if (empty($data['duration'])) {
+                $data['duration'] = $service->default_duration ?? 2;
+            }
+            if (empty($data['worker_gender'])) {
+                $data['worker_gender'] = in_array('Male', $genderOpts) ? 'Male' : (count($genderOpts) > 0 ? $genderOpts[0] : 'Male');
+            }
         }
 
         if ($service->service_code === 'BABYSITTER_HOURLY') {
@@ -60,12 +79,21 @@ class CustomerBookingService
                 }
             }
             $data['workers_count'] = $workersCount;
-        } elseif ($service->service_code === 'PEDICURE_MANICURE') {
+        }
+
+        $dates = collect($data['dates'] ?? [])->sort()->values()->toArray();
+        $startTime = $data['start_time'] ?? '08:00';
+
+        if ($service->service_code === 'PEDICURE_MANICURE') {
             $numberOfPersons = (int) ($data['number_of_persons'] ?? 1);
             $calculatedMinWorkers = $this->calculateMinimumPedicureWorkers($service, $numberOfPersons);
             $maxWorkers = $service->max_workers ?? 10;
+            $maxAllowedWorkers = min($numberOfPersons, $maxWorkers);
+
             if ($workersCount === null) {
-                $workersCount = $calculatedMinWorkers;
+                $tested = $this->determinePedicureActualMinWorkers($service, $dates, $startTime, $numberOfPersons, $calculatedMinWorkers, $maxAllowedWorkers);
+                $workersCount = $tested['workers_count'];
+                $duration = $tested['duration'];
             } else {
                 $workersCount = (int) $workersCount;
                 if ($workersCount < $calculatedMinWorkers) {
@@ -75,8 +103,18 @@ class CustomerBookingService
                         : "Minimum required workers for {$numberOfPersons} person(s) is {$calculatedMinWorkers}.";
                     throw new \Exception($msg, 422);
                 }
+                if ($workersCount > $maxAllowedWorkers) {
+                    $isArabic = app()->getLocale() === 'ar';
+                    $msg = $isArabic
+                        ? "الحد الأقصى للعمالة المسموح به لهذا الحجز هو {$maxAllowedWorkers} عاملة."
+                        : "Maximum allowed workers for this booking is {$maxAllowedWorkers}.";
+                    throw new \Exception($msg, 422);
+                }
+                $duration = $this->calculatePedicureDuration($service, $numberOfPersons, $workersCount);
             }
             $data['workers_count'] = $workersCount;
+            $data['duration'] = $duration;
+            $data['worker_gender'] = 'Female';
         }
 
         // 2. Perform wallet checks (user cannot have negative balance penalties)
@@ -84,8 +122,46 @@ class CustomerBookingService
             throw new \Exception(__('messages.unpaid_penalties', ['amount' => abs($user->wallet_balance)]), 402);
         }
 
-        $dates = $data['dates'] ?? [];
-        $startTime = $data['start_time'];
+        // Check if customer already has an active booking for this service (not completed or closed)
+        if ($this->hasActiveCustomerBooking($user->id, $service->id)) {
+            throw ValidationException::withMessages([
+                'service_id' => __('validation.create_booking.active_service_booking_exists'),
+            ]);
+        }
+
+        // Enforce same-day rules
+        if ($service->rules) {
+            $todayCairo = Carbon::today('Africa/Cairo')->toDateString();
+            if (in_array($todayCairo, $dates)) {
+                if (! $service->rules->allow_same_day) {
+                    throw ValidationException::withMessages([
+                        'dates' => __('validation.create_booking.dates_same_day_not_allowed', ['date' => $todayCairo]),
+                    ]);
+                }
+                $nowCairo = Carbon::now('Africa/Cairo');
+                if (! empty($service->rules->same_day_cutoff_time)) {
+                    $cutoff = Carbon::today('Africa/Cairo')->setTimeFromTimeString($service->rules->same_day_cutoff_time);
+                    if ($nowCairo->gt($cutoff)) {
+                        throw ValidationException::withMessages([
+                            'dates' => app()->getLocale() === 'ar'
+                                ? "تم إغلاق استقبال حجوزات اليوم نفسه بعد الساعة {$service->rules->same_day_cutoff_time}."
+                                : "Same-day bookings are closed after {$service->rules->same_day_cutoff_time}.",
+                        ]);
+                    }
+                }
+                if (($service->rules->same_day_lead_time_hours ?? 3) > 0) {
+                    $leadHours = (int) ($service->rules->same_day_lead_time_hours ?? 3);
+                    $shiftStart = Carbon::today('Africa/Cairo')->setTimeFromTimeString($startTime);
+                    if ($nowCairo->copy()->addHours($leadHours)->gt($shiftStart)) {
+                        throw ValidationException::withMessages([
+                            'start_time' => app()->getLocale() === 'ar'
+                                ? "يلزم حجز الموعد قبل بدء الشفت بـ {$leadHours} ساعات على الأقل لحجوزات اليوم نفسه."
+                                : "Same-day booking requires at least {$leadHours} hour(s) advance notice before shift start time.",
+                        ]);
+                    }
+                }
+            }
+        }
 
         // 3. Compute duration and start/end datetimes
         $times = $this->calculateBookingTimes($service, $dates[0], $startTime, $data['duration'] ?? null);
@@ -105,10 +181,13 @@ class CustomerBookingService
         // 5. Query busy workers across ALL dates (combines database overlaps & temporary cache locks)
         $busyWorkerIds = $this->getBusyWorkerIdsForDates($service, $dates, $times['start_str'], $times['end_str']);
 
-        // 6. Get active, non-busy workers (For service 1 and 3, enforce female workers only)
+        // 6. Get active, non-busy workers (Enforce gender matching service rules & booking request)
         $gender = $data['worker_gender'] ?? null;
-        if (empty($gender) && ($service->service_code === 'DOMESTIC_HELPER_HOURLY' || $service->service_code === 'BABYSITTER_HOURLY' || (is_array($service->worker_gender_options) && count($service->worker_gender_options) === 1 && in_array('Female', $service->worker_gender_options)))) {
-            $gender = 'Female';
+        if (empty($gender)) {
+            $allowed = $service->getAllowedGenders();
+            if (count($allowed) === 1) {
+                $gender = $allowed[0];
+            }
         }
 
         $availableWorkersQuery = $service->workers()
@@ -121,27 +200,71 @@ class CustomerBookingService
 
         $availableWorkers = $availableWorkersQuery->get();
 
-        // 7. Allocate preferred workers first, then randomly fill slots up to workers_count
-        $allocatedWorkers = $this->allocateWorkers($availableWorkers, (int) $data['workers_count'], $data['preferred_worker_ids'] ?? []);
+        // 7. Allocate team for team-based services, or individual workers for standard services
+        $isTeamService = $service->isTeamBased();
+        if ($isTeamService) {
+            $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
+            $selectedTeam = null;
+            $teams = $service->teams()->where('status', 'active')->with('workers')->get();
+            foreach ($teams as $team) {
+                $teamAvailableAllDates = true;
+                foreach ($dates as $date) {
+                    if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'])) {
+                        $teamAvailableAllDates = false;
+                        break;
+                    }
+                }
+                if ($teamAvailableAllDates) {
+                    $selectedTeam = $team;
+                    break;
+                }
+            }
+            if (!$selectedTeam) {
+                throw ValidationException::withMessages([
+                    'team' => __('messages.no_teams_available') ?? 'لا يوجد فريق عمل متاح لهذا الموعد.',
+                ]);
+            }
+            if ($selectedTeam->workers->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'team' => 'فريق العمل المتاح لا يحتوي على عمالة مسجلة.',
+                ]);
+            }
+            $allocatedWorkers = $selectedTeam->workers;
+        } else {
+            $allocatedWorkers = $this->allocateWorkers($availableWorkers, (int) $data['workers_count'], $data['preferred_worker_ids'] ?? []);
+        }
 
         // 8. Calculate subtotal, discount, VAT, and total
+        $options = $data['options'] ?? $data['selected_options'] ?? [];
         $pricing = $this->calculatePricing(
             $service,
             $address,
-            $allocatedWorkers->count(),
+            $isTeamService ? ($allocatedWorkers->count() ?: ($service->min_workers ?? 3)) : $allocatedWorkers->count(),
             count($dates),
             $data['visit_type'] ?? 'single_visit',
             $data['coupon_code'] ?? null,
             $user,
             $times['start_str'],
             $times['end_str'],
-            (int) ($data['number_of_persons'] ?? 1)
+            (int) ($data['number_of_persons'] ?? 1),
+            $options
         );
 
-        return [
+        $res = [
             'worker_ids' => $allocatedWorkers->pluck('id')->toArray(),
             'pricing' => $pricing['pricing'],
         ];
+        if ($isTeamService) {
+            $res['team_id'] = ($selectedTeam && $selectedTeam->id) ? $selectedTeam->id : null;
+        }
+
+        if ($service->service_code === 'PEDICURE_MANICURE') {
+            $res['duration'] = (int) $data['duration'];
+            $res['number_of_persons'] = (int) ($data['number_of_persons'] ?? 1);
+            $res['persons_distribution'] = $this->calculatePedicurePersonsDistribution((int) ($data['number_of_persons'] ?? 1), $allocatedWorkers->count());
+        }
+
+        return $res;
     }
 
     /**
@@ -156,7 +279,11 @@ class CustomerBookingService
         // 1. Fetch address and service models
         [$address, $service] = $this->validateAddressAndService($user, $data);
 
-        if ($service->service_code === 'DEEP_CLEANING') {
+        if ($service->isTeamBased()) {
+            $data['duration'] = $service->default_duration ?? 2;
+            $data['visit_type'] = 'single_visit';
+            $data['worker_gender'] = 'Male';
+        } elseif ($service->service_code === 'DEEP_CLEANING') {
             $data['duration'] = $service->default_duration ?? 6;
             if (empty($data['worker_gender'])) {
                 $genderOpts = $service->worker_gender_options ?? [];
@@ -194,8 +321,26 @@ class CustomerBookingService
                     : "Minimum required workers for {$numberOfPersons} person(s) is {$calculatedMinWorkers}.";
                 throw new \Exception($msg, 422);
             }
+            $maxAllowedWorkers = min($numberOfPersons, $service->max_workers ?? 10);
+            if ($workerIdsCount > $maxAllowedWorkers) {
+                $isArabic = app()->getLocale() === 'ar';
+                $msg = $isArabic
+                    ? "الحد الأقصى للعمالة المسموح به لهذا الحجز هو {$maxAllowedWorkers} عاملة."
+                    : "Maximum allowed workers for this booking is {$maxAllowedWorkers}.";
+                throw new \Exception($msg, 422);
+            }
+            $data['duration'] = $this->calculatePedicureDuration($service, $numberOfPersons, $workerIdsCount);
             if (empty($data['worker_gender'])) {
                 $data['worker_gender'] = 'Female';
+            }
+        } else {
+            // Worker-based specialized services (Services 6 to 11 when set to individual workers):
+            if (empty($data['duration'])) {
+                $data['duration'] = $service->default_duration ?? 2;
+            }
+            if (empty($data['worker_gender'])) {
+                $genderOpts = $service->worker_gender_options ?? [];
+                $data['worker_gender'] = in_array('Male', $genderOpts) ? 'Male' : (count($genderOpts) > 0 ? $genderOpts[0] : 'Male');
             }
         }
 
@@ -204,8 +349,49 @@ class CustomerBookingService
             throw new \Exception(__('messages.unpaid_penalties', ['amount' => abs($user->wallet_balance)]), 402);
         }
 
-        $dates = $data['dates'] ?? [];
-        $startTime = $data['start_time'];
+        // Check if customer already has an active booking for this service (not completed or closed)
+        if ($this->hasActiveCustomerBooking($user->id, $service->id)) {
+            throw ValidationException::withMessages([
+                'service_id' => __('validation.create_booking.active_service_booking_exists'),
+            ]);
+        }
+
+        $dates = collect($data['dates'] ?? [])->sort()->values()->toArray();
+        $startTime = $data['start_time'] ?? '08:00';
+
+        // Enforce same-day rules
+        if ($service->rules) {
+            $todayCairo = Carbon::today('Africa/Cairo')->toDateString();
+            if (in_array($todayCairo, $dates)) {
+                if (! $service->rules->allow_same_day) {
+                    throw ValidationException::withMessages([
+                        'dates' => __('validation.create_booking.dates_same_day_not_allowed', ['date' => $todayCairo]),
+                    ]);
+                }
+                $nowCairo = Carbon::now('Africa/Cairo');
+                if (! empty($service->rules->same_day_cutoff_time)) {
+                    $cutoff = Carbon::today('Africa/Cairo')->setTimeFromTimeString($service->rules->same_day_cutoff_time);
+                    if ($nowCairo->gt($cutoff)) {
+                        throw ValidationException::withMessages([
+                            'dates' => app()->getLocale() === 'ar'
+                                ? "تم إغلاق استقبال حجوزات اليوم نفسه بعد الساعة {$service->rules->same_day_cutoff_time}."
+                                : "Same-day bookings are closed after {$service->rules->same_day_cutoff_time}.",
+                        ]);
+                    }
+                }
+                if (($service->rules->same_day_lead_time_hours ?? 3) > 0) {
+                    $leadHours = (int) ($service->rules->same_day_lead_time_hours ?? 3);
+                    $shiftStart = Carbon::today('Africa/Cairo')->setTimeFromTimeString($startTime);
+                    if ($nowCairo->copy()->addHours($leadHours)->gt($shiftStart)) {
+                        throw ValidationException::withMessages([
+                            'start_time' => app()->getLocale() === 'ar'
+                                ? "يلزم حجز الموعد قبل بدء الشفت بـ {$leadHours} ساعات على الأقل لحجوزات اليوم نفسه."
+                                : "Same-day booking requires at least {$leadHours} hour(s) advance notice before shift start time.",
+                        ]);
+                    }
+                }
+            }
+        }
 
         // 3. Compute times
         $times = $this->calculateBookingTimes($service, $dates[0], $startTime, $data['duration'] ?? null);
@@ -222,58 +408,74 @@ class CustomerBookingService
             $this->validateShiftBoundaries($service, $date, $times['start_str'], $times['end_str']);
         }
 
-        $workerIds = $data['worker_ids'];
+        $isTeamService = $service->isTeamBased();
+        $workerIds = $data['worker_ids'] ?? [];
 
-        // 5. Ensure allocated workers are active and not double-booked (overlap check) across all dates
-        foreach ($workerIds as $workerId) {
-            $workerQuery = $service->workers()
-                ->where('workers.id', $workerId)
-                ->where('workers.status', 'active');
-
-            $gender = $data['worker_gender'] ?? null;
-            if (empty($gender) && ($service->service_code === 'DOMESTIC_HELPER_HOURLY' || $service->service_code === 'BABYSITTER_HOURLY' || (is_array($service->worker_gender_options) && count($service->worker_gender_options) === 1 && in_array('Female', $service->worker_gender_options)))) {
-                $gender = 'Female';
+        if (!$isTeamService) {
+            if (empty($workerIds)) {
+                throw new \Exception(__('validation.create_booking.worker_ids_required'), 422);
             }
-
-            if ($gender) {
-                $workerQuery->where('gender', strtolower($gender));
+            $requiredWorkerCount = (int) ($data['workers_count'] ?? $service->min_workers ?? 1);
+            if (count($workerIds) < $requiredWorkerCount) {
+                $isAr = app()->getLocale() === 'ar';
+                $msg = $isAr
+                    ? "يجب اختيار {$requiredWorkerCount} عمال على الأقل لهذا الحجز."
+                    : "You must select at least {$requiredWorkerCount} workers for this booking.";
+                throw new \Exception($msg, 422);
             }
+        }
 
-            $workerExists = $workerQuery->exists();
+        // 5. Ensure allocated workers are active and not double-booked (overlap check) across all dates (if workers are provided)
+        if (!empty($workerIds)) {
+            foreach ($workerIds as $workerId) {
+                $workerQuery = $service->workers()
+                    ->where('workers.id', $workerId)
+                    ->where('workers.status', 'active');
 
-            if (! $workerExists) {
-                throw new \Exception(__('messages.invalid_worker_for_service'), 422);
-            }
+                $gender = $data['worker_gender'] ?? null;
+                if (empty($gender)) {
+                    $allowed = $service->getAllowedGenders();
+                    if (count($allowed) === 1) {
+                        $gender = $allowed[0];
+                    }
+                }
 
-            $hasConflict = BookingAssignment::where('worker_id', $workerId)
-                ->where('status', 'active')
-                ->whereHas('booking', function ($q) use ($dates, $times) {
-                    $q->whereIn('booking_date', $dates)
-                        ->whereIn('status', ['Upcoming', 'inService'])
-                        ->where(function ($timeQ) use ($times) {
-                            $timeQ->where('start_time', '<', $times['end_str'])
-                                ->where('end_time', '>', $times['start_str']);
-                        });
-                })
-                ->exists();
+                if ($gender) {
+                    $workerQuery->where('gender', strtolower($gender));
+                }
 
-            if ($hasConflict) {
-                throw new \Exception(__('messages.worker_already_booked'), 422);
+                $workerExists = $workerQuery->exists();
+
+                if (! $workerExists) {
+                    throw new \Exception(__('messages.invalid_worker_for_service'), 422);
+                }
+
+                $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
+                $worker = \App\Models\Worker::find($workerId);
+                foreach ($dates as $date) {
+                    $conflictErr = $conflictService->checkWorkerConflict($worker, $date, $times['start_str'], $times['end_str'], null, true);
+                    if ($conflictErr) {
+                        throw new \Exception($conflictErr, 422);
+                    }
+                }
             }
         }
 
         // 6. Calculate prices
+        $options = $data['options'] ?? $data['selected_options'] ?? [];
+        $pricingWorkerCount = !empty($workerIds) ? count($workerIds) : ($data['workers_count'] ?? $service->min_workers ?? 1);
         $pricing = $this->calculatePricing(
             $service,
             $address,
-            count($workerIds),
+            $pricingWorkerCount,
             count($dates),
             $data['visit_type'] ?? 'single_visit',
             $data['coupon_code'] ?? null,
             $user,
             $times['start_str'],
             $times['end_str'],
-            (int) ($data['number_of_persons'] ?? 1)
+            (int) ($data['number_of_persons'] ?? 1),
+            $options
         );
         $totalAmount = $pricing['pricing']['total'];
 
@@ -284,19 +486,107 @@ class CustomerBookingService
         // 8. Run actual database transaction for insertion
         DB::beginTransaction();
         try {
-            // Lock database records to guard against parallel transactions
-            BookingAssignment::whereIn('worker_id', $workerIds)
-                ->where('status', 'active')
-                ->whereHas('booking', function ($q) use ($dates, $times) {
-                    $q->whereIn('booking_date', $dates)
-                        ->whereIn('status', ['Upcoming', 'inService'])
-                        ->where(function ($timeQ) use ($times) {
-                            $timeQ->where('start_time', '<', $times['end_str'])
-                                ->where('end_time', '>', $times['start_str']);
-                        });
-                })
-                ->lockForUpdate()
-                ->exists();
+            // Lock database records to guard against parallel transactions (if workers provided)
+            if (!empty($workerIds)) {
+                BookingAssignment::whereIn('worker_id', $workerIds)
+                    ->where('status', 'active')
+                    ->whereHas('booking', function ($q) use ($dates, $times) {
+                        $q->whereIn('booking_date', $dates)
+                            ->whereIn('status', ['Upcoming', 'inService'])
+                            ->where(function ($timeQ) use ($times) {
+                                $timeQ->where('start_time', '<', $times['end_str'])
+                                    ->where('end_time', '>', $times['start_str']);
+                            });
+                    })
+                    ->lockForUpdate()
+                    ->exists();
+            }
+
+            $teamId = $data['team_id'] ?? null;
+            if ($service->isTeamBased()) {
+                if (! $teamId && ! empty($workerIds)) {
+                    $firstWorker = Worker::find($workerIds[0]);
+                    if ($firstWorker && $firstWorker->team_id) {
+                        $teamId = $firstWorker->team_id;
+                    } else {
+                        $matchedTeam = Team::whereHas('workers', function ($wq) use ($workerIds) {
+                            $wq->whereIn('workers.id', $workerIds);
+                        })->first();
+                        if ($matchedTeam) {
+                            $teamId = $matchedTeam->id;
+                        }
+                    }
+                }
+
+                if (!$teamId) {
+                    $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
+                    $teams = $service->teams()->where('status', 'active')->with('workers')->get();
+                    foreach ($teams as $team) {
+                        $teamAvailableAllDates = true;
+                        foreach ($dates as $date) {
+                            if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'])) {
+                                $teamAvailableAllDates = false;
+                                break;
+                            }
+                        }
+                        if ($teamAvailableAllDates && $team->workers->isNotEmpty()) {
+                            $teamId = $team->id;
+                            break;
+                        }
+                    }
+                }
+
+                if (empty($teamId)) {
+                    throw new \Exception(__('messages.no_teams_available') ?? 'لا يوجد فريق عمل متاح لهذا الموعد.', 422);
+                }
+
+                $teamModel = Team::with('workers')->find($teamId);
+                if (!$teamModel || $teamModel->workers->isEmpty()) {
+                    throw new \Exception('فريق العمل المحدد لا يحتوي على عمالة مسندة.', 422);
+                }
+
+                if (empty($workerIds)) {
+                    $workerIds = $teamModel->workers->pluck('id')->toArray();
+                }
+            } else {
+                $teamId = null;
+            }
+
+            // Build snapshot of selected_options for team-based services
+            $selectedOptions = null;
+            if (! empty($options) && is_array($options)) {
+                $selectedOptions = [];
+                foreach ($options as $optItem) {
+                    $optId = $optItem['id'] ?? null;
+                    $qty = (int) ($optItem['quantity'] ?? 1);
+                    if ($optId && $qty > 0) {
+                        $optModel = ServiceOption::where('service_id', $service->id)->find($optId);
+                        if ($optModel) {
+                            $unitPrice = (float) $optModel->unit_price;
+                            $selectedOptions[] = [
+                                'id' => $optModel->id,
+                                'name_ar' => $optModel->name_ar,
+                                'name_en' => $optModel->name_en,
+                                'unit_price' => $unitPrice,
+                                'quantity' => $qty,
+                                'total_price' => round($unitPrice * $qty, 2),
+                            ];
+                        }
+                    }
+                }
+            }
+
+            if ($service->service_code === 'PEDICURE_MANICURE' && empty($selectedOptions)) {
+                $numberOfPersons = (int) ($data['number_of_persons'] ?? 1);
+                $selectedOptions = [
+                    'service_type' => 'PEDICURE_MANICURE',
+                    'person_price' => (float) $service->base_price,
+                    'person_duration' => $this->getPedicurePersonDuration($service),
+                    'worker_allowed_hours' => $this->getPedicureWorkerAllowedHours($service),
+                    'number_of_persons' => $numberOfPersons,
+                    'persons_distribution' => $this->calculatePedicurePersonsDistribution($numberOfPersons, count($workerIds)),
+                ];
+            }
 
             // Create Booking (using first date as parent reference)
             $booking = Booking::create([
@@ -304,17 +594,19 @@ class CustomerBookingService
                 'customer_id' => $user->id,
                 'service_id' => $data['service_id'],
                 'address_id' => $data['address_id'],
-                'worker_id' => $workerIds[0],
+                'worker_id' => !empty($workerIds) ? $workerIds[0] : null,
+                'team_id' => $teamId,
                 'coupon_id' => $pricing['coupon'] ? $pricing['coupon']->id : null,
                 'booking_date' => $dates[0],
                 'start_time' => $times['start_str'],
                 'end_time' => $times['end_str'],
                 'duration_minutes' => $times['duration_minutes'],
                 'worker_gender' => $data['worker_gender'] ?? null,
-                'number_of_workers' => count($workerIds),
+                'number_of_workers' => !empty($workerIds) ? count($workerIds) : ($data['workers_count'] ?? $service->min_workers ?? 1),
                 'number_of_children' => $service->service_code === 'BABYSITTER_HOURLY' ? ($data['number_of_children'] ?? null) : null,
                 'number_of_persons' => $service->service_code === 'PEDICURE_MANICURE' ? ($data['number_of_persons'] ?? 1) : null,
                 'child_age_groups' => $service->service_code === 'BABYSITTER_HOURLY' ? ($data['child_age_groups'] ?? null) : null,
+                'selected_options' => $selectedOptions,
                 'customer_notes' => $data['note'] ?? null,
                 'price_subtotal' => $pricing['pricing']['subtotal'],
                 'tax_amount' => $pricing['pricing']['tax'],
@@ -394,8 +686,7 @@ class CustomerBookingService
         $addressId = $data['address_id'] ?? null;
 
         if (! $addressId) {
-            $address = CustomerAddress::with('area')
-                ->where('user_id', $user->id)
+            $address = CustomerAddress::where('user_id', $user->id)
                 ->where('is_active', true)
                 ->first();
 
@@ -405,23 +696,23 @@ class CustomerBookingService
                 ]);
             }
         } else {
-            $address = CustomerAddress::with('area')
+            $address = CustomerAddress::with('serviceZone')
                 ->where('user_id', $user->id)
                 ->where('is_active', true)
                 ->findOrFail($addressId);
         }
 
-        $service = Service::with('duration')->findOrFail($data['service_id']);
+        $service = Service::findOrFail($data['service_id']);
 
-        $hasCoverage = $service->coverages()
-            ->where('city_id', $address->area->city_id)
-            ->where(function ($q) use ($address) {
-                $q->where('area_id', $address->area_id)->orWhereNull('area_id');
-            })
-            ->where('status', 'active')
-            ->exists();
+        $isCovered = false;
+        if ($address->service_zone_id) {
+            $isCovered = $service->serviceZones()
+                ->where('service_zones.id', $address->service_zone_id)
+                ->where('service_zones.status', 'active')
+                ->exists();
+        }
 
-        if (! $hasCoverage) {
+        if (! $isCovered) {
             throw ValidationException::withMessages([
                 'address_id' => __('messages.service_not_available_in_location') ?? 'هذه الخدمة غير متوفرة في موقعك الحالي.',
             ]);
@@ -432,7 +723,7 @@ class CustomerBookingService
 
     public function calculateBookingTimes(Service $service, string $date, string $startTime, ?int $customDuration = null): array
     {
-        $periodHours = $customDuration ?: ($service->min_duration ?: ($service->duration->service_period_hours ?? 2));
+        $periodHours = $customDuration ?: ($service->min_duration ?: ($service->default_duration ?? 2));
         $durationMinutes = $periodHours * 60;
 
         $start = Carbon::parse($startTime);
@@ -483,21 +774,11 @@ class CustomerBookingService
      */
     private function getBusyWorkerIds(Service $service, string $bookingDate, string $startStr, string $endStr): array
     {
-        $dbBusyIds = BookingAssignment::where('status', 'active')
-            ->whereHas('booking', function ($q) use ($bookingDate, $startStr, $endStr) {
-                $q->where('booking_date', $bookingDate)
-                    ->whereIn('status', ['Upcoming', 'inService'])
-                    ->where(function ($timeQ) use ($startStr, $endStr) {
-                        $timeQ->where('start_time', '<', $endStr)
-                            ->where('end_time', '>', $startStr);
-                    });
-            })
-            ->pluck('worker_id')
-            ->unique()
-            ->toArray();
+        $allWorkerIds = $service->workers()->where('status', 'active')->pluck('workers.id')->toArray();
+        $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
+        $dbBusyIds = $conflictService->getBusyWorkerIdsForSlot($allWorkerIds, $bookingDate, $startStr, $endStr, null, true);
 
         $cacheBusyIds = [];
-        $allWorkerIds = $service->workers()->where('status', 'active')->pluck('workers.id')->toArray();
         $currentUserId = auth()->id();
 
         foreach ($allWorkerIds as $workerId) {
@@ -541,7 +822,7 @@ class CustomerBookingService
             $remaining = $availableWorkers->whereNotIn('id', $allocated->pluck('id'))->values();
             if ($remaining->count() < $needed) {
                 throw ValidationException::withMessages([
-                    'workers_count' => __('messages.no_workers_available'),
+                    'workers_count' => __('messages.no_workers_available') ?? 'لا توجد عمالة كافية ومتاحة لهذا الموعد.',
                 ]);
             }
             $randomPicked = $remaining->random($needed)->values();
@@ -554,17 +835,32 @@ class CustomerBookingService
     /**
      * Calculate price calculations: subtotal, service discount, coupon discount, tax (VAT=0), and total.
      */
-    public function calculatePricing(Service $service, CustomerAddress $address, int $workersCount, int $visitsCount, string $visitType, ?string $couponCode = null, $user = null, $startTime = null, $endTime = null, int $numberOfPersons = 1): array
+    public function calculatePricing(Service $service, CustomerAddress $address, int $workersCount, int $visitsCount, string $visitType, ?string $couponCode = null, $user = null, $startTime = null, $endTime = null, int $numberOfPersons = 1, array $options = []): array
     {
         $pricePerPeriod = (float) ($service->base_price ?? 0);
         $isFirstService = ($service->service_code === 'DOMESTIC_HELPER_HOURLY');
         $isPedicureManicure = ($service->service_code === 'PEDICURE_MANICURE');
-
         $isDeepCleaning = ($service->service_code === 'DEEP_CLEANING');
+        $isTeamService = $service->isTeamBased();
+        $isSpecialized = in_array(strtoupper($service->service_code ?? ''), array_map('strtoupper', Service::getTeamBasedCodes()), true);
 
-        if ($isPedicureManicure) {
-            $subtotal = $pricePerPeriod * $workersCount * max(1, $numberOfPersons);
-        } elseif ($isDeepCleaning) {
+        if (($isTeamService || $isSpecialized) && ! empty($options)) {
+            $optionsSubtotal = 0;
+            foreach ($options as $item) {
+                $optionId = $item['id'] ?? null;
+                $qty = (int) ($item['quantity'] ?? 1);
+                if ($optionId && $qty > 0) {
+                    $opt = ServiceOption::where('service_id', $service->id)->find($optionId);
+                    if ($opt) {
+                        $optionsSubtotal += ((float) $opt->unit_price) * $qty;
+                    }
+                }
+            }
+            $subtotal = $optionsSubtotal * $visitsCount;
+            $pricePerPeriod = $optionsSubtotal;
+        } elseif ($isPedicureManicure) {
+            $subtotal = $pricePerPeriod * max(1, $numberOfPersons);
+        } elseif ($isDeepCleaning || $isTeamService || ($isSpecialized && $service->pricing_type === 'per_service')) {
             $subtotal = $pricePerPeriod * $visitsCount;
         } elseif ($service->pricing_type === 'per_hour' && ! $isFirstService && $startTime && $endTime) {
             $start = Carbon::parse($startTime);
@@ -600,10 +896,11 @@ class CustomerBookingService
         $coupon = null;
 
         if (! empty($couponCode)) {
-            $coupon = Coupon::where('code', $couponCode)->first();
+            $trimmedCode = trim($couponCode);
+            $coupon = Coupon::whereRaw('LOWER(code) = ?', [strtolower($trimmedCode)])->first();
 
             if (! $coupon) {
-                throw new \Exception(__('messages.coupon_not_found_or_expired'), 422);
+                throw new \Exception(__('messages.coupon_not_found'), 422);
             }
 
             $errCode = $coupon->checkEligibility($user, $service, $visitType, $startTime ?? '00:00', $endTime ?? '00:00', $address, (int) ($workersCount ?? 1));
@@ -744,6 +1041,17 @@ class CustomerBookingService
     }
 
     /**
+     * Check if the customer already has an active booking for this service that is not completed or closed.
+     */
+    public function hasActiveCustomerBooking(int $userId, int $serviceId): bool
+    {
+        return Booking::where('customer_id', $userId)
+            ->where('service_id', $serviceId)
+            ->whereIn('status', ['Upcoming', 'inService'])
+            ->exists();
+    }
+
+    /**
      * Check if the customer already has an active booking at the same date and overlapping shift.
      */
     private function hasOverlappingCustomerBooking(int $userId, array $dates, string $startStr, string $endStr, int $serviceId): bool
@@ -833,13 +1141,84 @@ class CustomerBookingService
         return implode($isArabic ? ' ، ' : ', ', $breakdownParts);
     }
 
-    public function calculateMinimumPedicureWorkers(Service $service, int $numberOfPersons = 1): int
+    public function getPedicureWorkerAllowedHours(Service $service): int
+    {
+        $allowed = (int) ($service->max_worker_hours ?? $service->max_duration ?? 8);
+        return $allowed > 0 ? $allowed : 8;
+    }
+
+    public function getPedicurePersonDuration(Service $service): int
     {
         $duration = (int) ($service->default_duration ?? 2);
-        if ($duration <= 0) {
-            $duration = 2;
+        return $duration > 0 ? $duration : 2;
+    }
+
+    public function calculatePedicureWorkerCapacity(Service $service): int
+    {
+        $allowedHours = $this->getPedicureWorkerAllowedHours($service);
+        $personDuration = $this->getPedicurePersonDuration($service);
+        return (int) max(1, floor($allowedHours / $personDuration));
+    }
+
+    public function calculateMinimumPedicureWorkers(Service $service, int $numberOfPersons = 1): int
+    {
+        $capacity = $this->calculatePedicureWorkerCapacity($service);
+        $persons = max(1, $numberOfPersons);
+        return (int) max(1, ceil($persons / $capacity));
+    }
+
+    public function calculatePedicureDuration(Service $service, int $numberOfPersons, int $workersCount): int
+    {
+        $personDuration = $this->getPedicurePersonDuration($service);
+        $workers = max(1, $workersCount);
+        $persons = max(1, $numberOfPersons);
+        return (int) ($personDuration * ceil($persons / $workers));
+    }
+
+    public function calculatePedicurePersonsDistribution(int $numberOfPersons, int $workersCount): array
+    {
+        $workers = max(1, $workersCount);
+        $persons = max(1, $numberOfPersons);
+        $base = intdiv($persons, $workers);
+        $remainder = $persons % $workers;
+
+        $distribution = [];
+        for ($i = 0; $i < $workers; $i++) {
+            $distribution[] = $base + ($i < $remainder ? 1 : 0);
         }
-        $totalHours = max(1, $numberOfPersons) * $duration;
-        return (int) max(1, ceil($totalHours / 8));
+        return $distribution;
+    }
+
+    public function determinePedicureActualMinWorkers(
+        Service $service,
+        array $dates,
+        string $startTime,
+        int $numberOfPersons,
+        int $theoreticalMin,
+        int $maxWorkers
+    ): array {
+        $maxCandidate = min($numberOfPersons, $maxWorkers);
+        for ($w = $theoreticalMin; $w <= $maxCandidate; $w++) {
+            $duration = $this->calculatePedicureDuration($service, $numberOfPersons, $w);
+            $times = $this->calculateBookingTimes($service, $dates[0], $startTime, $duration);
+            $busyIds = $this->getBusyWorkerIdsForDates($service, $dates, $times['start_str'], $times['end_str']);
+            $availableWorkersCount = $service->workers()
+                ->where('workers.status', 'active')
+                ->where('workers.gender', 'female')
+                ->whereNotIn('workers.id', $busyIds)
+                ->count();
+
+            if ($availableWorkersCount >= $w) {
+                return [
+                    'workers_count' => $w,
+                    'duration' => $duration,
+                ];
+            }
+        }
+
+        return [
+            'workers_count' => $theoreticalMin,
+            'duration' => $this->calculatePedicureDuration($service, $numberOfPersons, $theoreticalMin),
+        ];
     }
 }

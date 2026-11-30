@@ -15,32 +15,21 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
-        // User::factory(10)->create();
-
-        // User::factory()->create([
-        //     'name' => 'Test User',
-        //     'email' => 'test@example.com',
-        // ]);
-
         $this->call([
             RolesAndUsersSeeder::class,
-            LocationSeeder::class,
+            ServiceZoneSeeder::class,
+            DeparturePointSeeder::class,
+            DriverSeeder::class,
             CategoryAndServiceSeeder::class,
-            ProviderSeeder::class,
             AdSeeder::class,
             WorkerSeeder::class,
-            CustomerAddressSeeder::class,
+            TeamSeeder::class,
             BookingSeeder::class,
+            KhaledTestUserSeeder::class,
             ReviewSeeder::class,
-            WalletSeeder::class,
-            PointSystemSeeder::class,
-            CouponSeeder::class,
             PointSystemSeeder::class,
             LegalDocumentsSeeder::class,
-            ReviewServcieAndWorkerSeeder::class,
             AnnouncementSeeder::class,
-            MobileNotificationSeeder::class,
-            KhaledTestUserSeeder::class,
             CompanyInfoSeeder::class,
         ]);
     }

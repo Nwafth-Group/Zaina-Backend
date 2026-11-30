@@ -10,14 +10,12 @@ use App\Http\Controllers\Api\V1\Customer\CouponController;
 use App\Http\Controllers\Api\V1\Customer\HomeController;
 use App\Http\Controllers\Api\V1\Customer\KycController;
 use App\Http\Controllers\Api\V1\Customer\LegalDocumentController;
-use App\Http\Controllers\Api\V1\Customer\LocationController;
 use App\Http\Controllers\Api\V1\Customer\NotificationandAnnouncementController;
 use App\Http\Controllers\Api\V1\Customer\PointsController;
 use App\Http\Controllers\Api\V1\Customer\ProfileController;
 use App\Http\Controllers\Api\V1\Customer\ReviewController;
 use App\Http\Controllers\Api\V1\Customer\SearchController;
 use App\Http\Controllers\Api\V1\Customer\ServiceController;
-use App\Http\Controllers\Api\V1\Customer\TestController;
 use App\Http\Controllers\Api\V1\Customer\UserCardController;
 use App\Http\Controllers\Api\V1\Customer\WalletController;
 use App\Http\Controllers\Api\V1\Notification\DeviceTokenController;
@@ -26,7 +24,6 @@ use Illuminate\Support\Facades\Route;
 
 Route::prefix('customer')->group(function () {
 
-    Route::get('test', [TestController::class, 'test']);
     Route::get('search', [SearchController::class, 'index']);
     Route::get('filter', [SearchController::class, 'filter']);
     Route::get('/bookings/public-contract/{booking}', [BookingContractController::class, 'viewContractPublicly'])
@@ -35,7 +32,7 @@ Route::prefix('customer')->group(function () {
     Route::prefix('auth')->group(function () {
         // Route::post('register', [AuthController::class, 'register']);
         // Route::post('verify-register', [AuthController::class, 'verifyRegister']);
-        Route::post('send-otp', [AuthController::class, 'sendotp']);
+        Route::post('send-otp', [AuthController::class, 'sendOtp']);
         Route::post('verify-otp', [AuthController::class, 'verifyOtp']);
         Route::post('/verify', [KycController::class, 'submit'])->middleware('auth:sanctum');
     });
@@ -59,11 +56,7 @@ Route::prefix('customer')->group(function () {
 
     Route::get('company-info', [CompanyInfoController::class, 'show']);
 
-    // fetch counttries and govrenrates and citites and areas ..
-    Route::get('locations/countries', [LocationController::class, 'countries']);
-    Route::get('locations/governorates', [LocationController::class, 'governorates']);
-    Route::get('locations/cities', [LocationController::class, 'cities']);
-    Route::get('locations/areas', [LocationController::class, 'areas']);
+    // fetch countries, governorates and cities
     Route::get('/profile', [ProfileController::class, 'show']);
     Route::middleware(['auth:sanctum', IsCustomer::class])->group(function () {
         // Auth
@@ -90,7 +83,7 @@ Route::prefix('customer')->group(function () {
         Route::get('/services/{service}/check-coverage', [ServiceController::class, 'checkCoverage']);
 
         // Bookings
-        Route::get('/bookings/available-dates', [BookingController::class, 'availableDates']);
+        Route::match(['get', 'post'], '/bookings/available-dates', [BookingController::class, 'availableDates']);
         Route::post('/bookings/validate', [BookingController::class, 'validateBooking']);
         Route::post('/bookings/contract-preview', [BookingContractController::class, 'previewContract']);
         Route::get('/bookings/{booking}/contract', [BookingContractController::class, 'downloadContract']);
@@ -125,6 +118,7 @@ Route::prefix('customer')->group(function () {
         Route::apiResource('coupons', CouponController::class)->only(['index', 'show']);
 
         Route::prefix('notifications')->group(function () {
+            Route::get('unread-count', [NotificationandAnnouncementController::class, 'unreadCount']);  // عدد الإشعارات غير المقروءة
             Route::get('/', [NotificationandAnnouncementController::class, 'index']);            // جلب القائمة حسب الـ Tab
             Route::post('/{id}/read', [NotificationandAnnouncementController::class, 'markAsRead']); // قراءة عنصر (إشعار أو إعلان)
             Route::post('/read-all', [NotificationandAnnouncementController::class, 'markAllAsRead']); // قراءة الكل

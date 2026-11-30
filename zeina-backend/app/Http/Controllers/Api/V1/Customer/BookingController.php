@@ -16,6 +16,7 @@ use App\Http\Resources\Api\V1\Reports\ReportsResource;
 use App\Jobs\SendOtpSmsJob;
 use App\Models\Booking;
 use App\Models\BookingAssignment;
+use App\Models\CustomerAddress;
 use App\Models\Report;
 use App\Models\Service;
 use App\Models\ServiceSchedule;
@@ -83,19 +84,144 @@ class BookingController extends Controller
         $data = $request->validated();
         $service = Service::with(['rules', 'schedules', 'childAgeGroups'])->findOrFail($data['service_id']);
 
+        $address = CustomerAddress::with('serviceZone')->find($data['address_id']);
+        if ($address && $address->service_zone_id) {
+            $isCovered = $service->serviceZones()
+                ->where('service_zones.id', $address->service_zone_id)
+                ->where('service_zones.status', 'active')
+                ->exists();
+            if (! $isCovered) {
+                return $this->errorResponse(__('messages.service_not_available_in_location') ?? 'هذه الخدمة غير متوفرة في موقعك الحالي.', 422);
+            }
+        }
+
+        $dates = [];
+        $maxDays = ($service->rules && $service->rules->max_advance_booking_days > 0)
+            ? (int) $service->rules->max_advance_booking_days
+            : 30;
+
+        $nowCairo = Carbon::now('Africa/Cairo');
+        $allowSameDay = $service->rules ? (bool) $service->rules->allow_same_day : false;
+        if ($allowSameDay && $service->rules) {
+            // Check same day cut-off time (e.g. 10:00:00)
+            if (! empty($service->rules->same_day_cutoff_time)) {
+                $cutoffToday = Carbon::today('Africa/Cairo')->setTimeFromTimeString($service->rules->same_day_cutoff_time);
+                if ($nowCairo->gt($cutoffToday)) {
+                    $allowSameDay = false;
+                }
+            }
+
+            // If start_time is provided, also check lead time before shift start
+            if ($allowSameDay && ! empty($data['start_time']) && ($service->rules->same_day_lead_time_hours ?? 3) > 0) {
+                $leadHours = (int) ($service->rules->same_day_lead_time_hours ?? 3);
+                $shiftStartToday = Carbon::today('Africa/Cairo')->setTimeFromTimeString($data['start_time']);
+                if ($nowCairo->copy()->addHours($leadHours)->gt($shiftStartToday)) {
+                    $allowSameDay = false;
+                }
+            }
+        }
+
+        $startDate = $allowSameDay ? Carbon::today('Africa/Cairo') : Carbon::tomorrow('Africa/Cairo');
+        $endDate = Carbon::today('Africa/Cairo')->addDays($maxDays);
+
+        $workingDays = $service->schedules()
+            ->where('is_active', true)
+            ->pluck('day')
+            ->unique()
+            ->map(fn ($d) => strtolower($d))
+            ->toArray();
+
+        $customerId = auth()->id();
+        if ($customerId) {
+            $hasActiveBooking = Booking::where('customer_id', $customerId)
+                ->where('service_id', $service->id)
+                ->whereIn('status', ['Upcoming', 'inService'])
+                ->exists();
+
+            if ($hasActiveBooking) {
+                return $this->errorResponse(__('validation.create_booking.active_service_booking_exists'), 422);
+            }
+        }
+
+        // -------------------------------------------------------------
+        // Branch A: Team-Based Services (Services 6 to 11)
+        // -------------------------------------------------------------
+        if ($service->isTeamBased()) {
+            $durationHours = (int) ($data['duration'] ?? ($service->default_duration ?? 2));
+
+            for ($date = $startDate->copy(); $date->lte($endDate); $date->addDay()) {
+                $dayName = strtolower($date->format('l'));
+                if (! in_array($dayName, $workingDays)) {
+                    continue;
+                }
+
+                $dateStr = $date->toDateString();
+
+                if (! empty($data['start_time'])) {
+                    $startTime = Carbon::parse($data['start_time']);
+                    $endTime = $startTime->copy()->addHours($durationHours);
+                    $shiftStart = $startTime->format('H:i:s');
+                    $shiftEnd = $endTime->format('H:i:s');
+
+                    if ($customerId) {
+                        $hasCustomerOverlap = Booking::where('customer_id', $customerId)
+                            ->where('service_id', $service->id)
+                            ->whereIn('status', ['Upcoming', 'inService'])
+                            ->where(function ($q) use ($dateStr, $shiftStart, $shiftEnd) {
+                                $q->whereHas('visits', function ($visitQ) use ($dateStr, $shiftStart, $shiftEnd) {
+                                    $visitQ->where('visit_date', $dateStr)
+                                        ->where('start_time', '<', $shiftEnd)
+                                        ->where('end_time', '>', $shiftStart);
+                                })
+                                ->orWhere(function ($parentQ) use ($dateStr, $shiftStart, $shiftEnd) {
+                                    $parentQ->where('booking_date', $dateStr)
+                                        ->where('start_time', '<', $shiftEnd)
+                                        ->where('end_time', '>', $shiftStart);
+                                });
+                            })
+                            ->exists();
+
+                        if ($hasCustomerOverlap) {
+                            continue;
+                        }
+                    }
+
+                    $dates[] = $dateStr.' 00:00:00';
+                } else {
+                    $dates[] = $dateStr.' 00:00:00';
+                }
+            }
+
+            return $this->successResponse($dates, 'Available dates retrieved successfully.');
+        }
+
+        // -------------------------------------------------------------
+        // Branch B: Individual Worker Services (Services 1 to 5)
+        // -------------------------------------------------------------
         if ($service->service_code === 'DEEP_CLEANING') {
             $data['workers_count'] = $service->min_workers ?? 6;
             $data['duration'] = $service->default_duration ?? 6;
             $genderOptions = $service->worker_gender_options ?? [];
             $data['worker_gender'] = in_array('Male', $genderOptions) ? 'Male' : (count($genderOptions) > 0 ? $genderOptions[0] : 'Male');
-        } elseif ($service->service_code === 'BABYSITTER_HOURLY' || $service->service_code === 'DOMESTIC_HELPER_HOURLY') {
+        } elseif ($service->service_code === 'BABYSITTER_HOURLY' || $service->service_code === 'DOMESTIC_HELPER_HOURLY' || $service->service_code === 'PEDICURE_MANICURE') {
             $data['worker_gender'] = 'Female';
+        } else {
+            // Worker-based specialized services:
+            if (empty($data['workers_count'])) {
+                $data['workers_count'] = $service->min_workers ?? 1;
+            }
+            if (empty($data['duration'])) {
+                $data['duration'] = $service->default_duration ?? 2;
+            }
+            if (empty($data['worker_gender'])) {
+                $genderOptions = $service->worker_gender_options ?? [];
+                $data['worker_gender'] = in_array('Male', $genderOptions) ? 'Male' : (count($genderOptions) > 0 ? $genderOptions[0] : 'Male');
+            }
         }
 
         if ($service->service_code === 'BABYSITTER_HOURLY') {
             $childAgeGroups = $data['child_age_groups'] ?? [];
-            $bookingService = app(CustomerBookingService::class);
-            $calculatedMinWorkers = $bookingService->calculateMinimumBabysitters($service, $childAgeGroups);
+            $calculatedMinWorkers = $this->customerBookingService->calculateMinimumBabysitters($service, $childAgeGroups);
 
             $maxWorkers = $service->max_workers ?? 5;
             if ($calculatedMinWorkers > $maxWorkers) {
@@ -107,7 +233,7 @@ class BookingController extends Controller
             } else {
                 $data['workers_count'] = (int) $data['workers_count'];
                 if ($data['workers_count'] < $calculatedMinWorkers) {
-                    $breakdown = $bookingService->getBabysitterBreakdown($service, $childAgeGroups);
+                    $breakdown = $this->customerBookingService->getBabysitterBreakdown($service, $childAgeGroups);
                     $msg = __('validation.create_booking.babysitters_count_min', ['min' => $calculatedMinWorkers]);
                     if (! empty($breakdown)) {
                         $msg .= ' ('.$breakdown.')';
@@ -125,6 +251,35 @@ class BookingController extends Controller
             }
         } elseif ($service->service_code === 'DEEP_CLEANING') {
             $data['workers_count'] = $service->min_workers ?? 6;
+        } elseif ($service->service_code === 'PEDICURE_MANICURE') {
+            $numberOfPersons = (int) ($data['number_of_persons'] ?? 1);
+            $calculatedMinWorkers = $this->customerBookingService->calculateMinimumPedicureWorkers($service, $numberOfPersons);
+            $maxWorkers = $service->max_workers ?? 10;
+            $maxAllowedWorkers = min($numberOfPersons, $maxWorkers);
+
+            if (empty($data['workers_count'])) {
+                $data['workers_count'] = $calculatedMinWorkers;
+            } else {
+                $data['workers_count'] = (int) $data['workers_count'];
+                if ($data['workers_count'] < $calculatedMinWorkers) {
+                    $isArabic = app()->getLocale() === 'ar';
+                    $msg = $isArabic
+                        ? "الحد الأدنى للعمالة المطلوبة لعدد {$numberOfPersons} أشخاص هو {$calculatedMinWorkers} عاملة."
+                        : "Minimum required workers for {$numberOfPersons} person(s) is {$calculatedMinWorkers}.";
+                    return $this->errorResponse($msg, 422);
+                }
+                if ($data['workers_count'] > $maxAllowedWorkers) {
+                    $isArabic = app()->getLocale() === 'ar';
+                    $msg = $isArabic
+                        ? "الحد الأقصى للعمالة المسموح به لهذا الحجز هو {$maxAllowedWorkers} عاملة."
+                        : "Maximum allowed workers for this booking is {$maxAllowedWorkers}.";
+                    return $this->errorResponse($msg, 422);
+                }
+            }
+
+            $durationHours = $this->customerBookingService->calculatePedicureDuration($service, $numberOfPersons, $data['workers_count']);
+            $data['duration'] = $durationHours;
+            $data['worker_gender'] = 'Female';
         } else {
             $data['workers_count'] = (int) ($data['workers_count'] ?? 1);
             $minWorkers = $service->min_workers ?? 1;
@@ -134,14 +289,18 @@ class BookingController extends Controller
             }
         }
 
-        if ($service->has_duration_range) {
-            $minDuration = $service->min_duration ?? 4;
-            $maxDuration = $service->max_duration ?? 6;
-            if ($data['duration'] < $minDuration || $data['duration'] > $maxDuration) {
-                return $this->errorResponse("Duration must be between {$minDuration} and {$maxDuration} hours.", 422);
+        if ($service->service_code !== 'PEDICURE_MANICURE') {
+            $durationHours = (int) ($data['duration'] ?? 4);
+            if ($service->has_duration_range) {
+                $minDuration = (int) ($service->min_duration ?? 4);
+                $maxDuration = (int) ($service->max_duration ?? 6);
+                if ($durationHours < $minDuration || $durationHours > $maxDuration) {
+                    return $this->errorResponse("Duration must be between {$minDuration} and {$maxDuration} hours.", 422);
+                }
+            } else {
+                $durationHours = (int) ($service->default_duration ?? 6);
             }
-        } else {
-            $data['duration'] = $service->default_duration ?? 6;
+            $data['duration'] = $durationHours;
         }
 
         $genderOptions = $service->worker_gender_options ?? [];
@@ -150,7 +309,7 @@ class BookingController extends Controller
         }
 
         $startTime = Carbon::parse($data['start_time']);
-        $endTime = $startTime->copy()->addHours($data['duration']);
+        $endTime = $startTime->copy()->addHours($durationHours);
 
         $serviceStart = Carbon::parse($service->start_time ?? '08:00');
         $serviceEnd = Carbon::parse($service->end_time ?? '20:00');
@@ -158,22 +317,6 @@ class BookingController extends Controller
         if ($startTime->lt($serviceStart) || $startTime->gt($serviceEnd)) {
             return $this->errorResponse("Selected start time must be within the service window ({$service->start_time} to {$service->end_time}).", 422);
         }
-
-        $dates = [];
-        $maxDays = ($service->rules && $service->rules->max_advance_booking_days > 0)
-            ? (int) $service->rules->max_advance_booking_days
-            : 30;
-        $allowSameDay = $service->rules ? (bool) $service->rules->allow_same_day : false;
-
-        $startDate = $allowSameDay ? Carbon::today() : Carbon::tomorrow();
-        $endDate = Carbon::today()->addDays($maxDays);
-
-        $workingDays = $service->schedules()
-            ->where('is_active', true)
-            ->pluck('day')
-            ->unique()
-            ->map(fn ($d) => strtolower($d))
-            ->toArray();
 
         $serviceWorkers = $service->workers()
             ->where('status', 'active')
@@ -196,8 +339,6 @@ class BookingController extends Controller
 
             $dateStr = $date->toDateString();
 
-            // Check if the authenticated customer already has an active overlapping booking for the same service
-            $customerId = auth()->id();
             if ($customerId) {
                 $hasCustomerOverlap = Booking::where('customer_id', $customerId)
                     ->where('service_id', $service->id)
@@ -288,7 +429,7 @@ class BookingController extends Controller
 
             $lock->release();
 
-            // Send notification
+            // Send notifications to Customer & Admins
             try {
                 $user->notify(new BookingNotification(
                     __('sms.booking_confirmed', []),
@@ -299,9 +440,15 @@ class BookingController extends Controller
                     [
                         'booking_ref' => $booking->booking_ref,
                         'booking_date' => $booking->booking_date,
-                        'workers_count' => count($request->worker_ids),
+                        'workers_count' => !empty($request->worker_ids) ? count($request->worker_ids) : ($booking->workers_count ?? 1),
                     ]
                 ));
+
+                // Notify Admins of new customer booking
+                $admins = \App\Models\User::whereIn('type', ['super_admin', 'operation'])->get();
+                foreach ($admins as $admin) {
+                    $admin->notify(new \App\Notifications\AdminBookingEventNotification('created', $booking));
+                }
             } catch (\Exception $notifEx) {
                 Log::error('Failed to trigger system booking notification: '.$notifEx->getMessage());
             }
@@ -342,6 +489,10 @@ class BookingController extends Controller
             return $this->errorResponse(__('messages.unauthorized'), 403);
         }
 
+        if (($booking->customer_reschedule_count ?? 0) >= 1) {
+            return $this->errorResponse(__('messages.reschedule_limit_reached'), 400);
+        }
+
         $date = Carbon::parse($request->date);
         $dayName = strtolower($date->format('l'));
 
@@ -350,7 +501,7 @@ class BookingController extends Controller
             ->where('is_active', true)
             ->get();
 
-        $periodMinutes = $booking->duration_minutes ?? (($booking->service->duration->service_period_hours ?? 2) * 60);
+        $periodMinutes = $booking->duration_minutes ?? (($booking->service->default_duration ?? 2) * 60);
         $workerIds = $booking->workers->pluck('id')->toArray();
 
         $existingBookings = BookingAssignment::whereIn('worker_id', $workerIds)
@@ -535,19 +686,9 @@ class BookingController extends Controller
                 ));
 
                 // Notify all admins
-                $admins = \App\Models\User::where('type', 'admin')->get();
-                $adminRescheduleTitle = app()->getLocale() === 'ar' ? 'إعادة جدولة حجز من العميل' : 'Customer Booking Rescheduled';
+                $admins = \App\Models\User::whereIn('type', ['super_admin', 'operation'])->get();
                 foreach ($admins as $admin) {
-                    $admin->notify(new BookingNotification(
-                        $adminRescheduleTitle,
-                        "Customer {$user->full_name} has rescheduled booking ref: {$booking->booking_ref} to {$firstDate} at " . $newStart->format('h:i A') . ".",
-                        $booking->id,
-                        [
-                            'booking_ref' => $booking->booking_ref,
-                            'customer_name' => $user->full_name,
-                            'current_status' => 'Upcoming',
-                        ]
-                    ));
+                    $admin->notify(new \App\Notifications\AdminBookingEventNotification('rescheduled', $booking));
                 }
 
             } catch (\Exception $notifEx) {

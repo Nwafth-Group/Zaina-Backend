@@ -117,10 +117,13 @@ class BookingResource extends JsonResource
             'visit_type'             => $this->visit_type ?? 'single_visit',
             'visit_number'           => (int) ($this->visit_number ?? 1),
             'visit_schedule'         => $this->relationLoaded('visits') && $this->visits ? $this->visits->map(fn($v) => [
+                'id'           => $v->id,
                 'visit_date'   => $v->visit_date,
                 'visit_day'    => Carbon::parse($v->visit_date)->isoFormat('dddd'),
                 'start_time'   => Carbon::parse($v->start_time)->format('H:i'),
                 'end_time'     => Carbon::parse($v->end_time)->format('H:i'),
+                'actual_start_time' => $v->actual_start_time ? Carbon::parse($v->actual_start_time)->format('H:i') : null,
+                'actual_end_time'   => $v->actual_end_time ? Carbon::parse($v->actual_end_time)->format('H:i') : null,
                 'duration'     => (int) ceil($this->duration_minutes / 60),
                 'visit_status' => $v->status,
             ])->values()->toArray() : [],
@@ -159,6 +162,11 @@ class BookingResource extends JsonResource
             'is_reported'            => \App\Models\Report::where('booking_id', $this->id)
                 ->where('customer_id', $this->customer_id ?? auth()->id())
                 ->exists(),
+            'customer_reschedule_count' => (int) ($this->customer_reschedule_count ?? 0),
+            'rescheduled_at'         => $this->rescheduled_at ? Carbon::parse($this->rescheduled_at)->toIso8601String() : null,
+            'can_reschedule'         => (bool) ($this->service && $this->service->rules && $this->service->rules->allow_reschedule)
+                && (($this->customer_reschedule_count ?? 0) < 1)
+                && ($this->status === 'Upcoming'),
 
             // Formatting/UI fields
             'image'                  => $media ? (new MediaResource($media))->getFileUrl() : null,
@@ -202,9 +210,15 @@ class BookingResource extends JsonResource
                 $notes = [];
 
                 if ((bool) ($rules->allow_reschedule ?? true)) {
-                    $notes[] = $lang == 'ar' 
-                        ? 'يمكن إعادة الجدولة قبل ' . $rules->reschedule_cutoff_hours . ' ساعات' 
-                        : 'Reschedule Can Be Before ' . $rules->reschedule_cutoff_hours . ' Hours';
+                    if (($this->customer_reschedule_count ?? 0) >= 1) {
+                        $notes[] = $lang == 'ar' 
+                            ? 'تم استنفاد الحد الأقصى لإعادة الجدولة (مسموح بها مرة واحدة فقط)' 
+                            : 'Reschedule limit reached (allowed one time only)';
+                    } else {
+                        $notes[] = $lang == 'ar' 
+                            ? 'يمكن إعادة الجدولة لمرة واحدة قبل ' . $rules->reschedule_cutoff_hours . ' ساعات' 
+                            : 'Reschedule Can Be Before ' . $rules->reschedule_cutoff_hours . ' Hours (One Time Only)';
+                    }
                 } else {
                     $notes[] = $lang == 'ar' 
                         ? 'إعادة الجدولة غير مسموح بها لهذه الخدمة' 
@@ -236,6 +250,17 @@ class BookingResource extends JsonResource
 
                 return $notes;
             }),
+
+            'team_id' => $this->team_id,
+            'team' => $this->team ? [
+                'id' => $this->team->id,
+                'code' => $this->team->code,
+                'name' => $lang === 'ar' ? $this->team->name_ar : $this->team->name_en,
+            ] : null,
+
+            'selected_options' => is_array($this->selected_options)
+                ? $this->selected_options
+                : json_decode($this->selected_options ?? '[]', true),
 
             // Card item format fields for easy listing rendering
             'card_details' => [

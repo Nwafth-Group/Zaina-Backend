@@ -2,9 +2,9 @@
 
 namespace App\Http\Requests\Api\V1\Admin;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\Api\V1\CustomFormRequest;
 
-class UpdateWorkerRequest extends FormRequest
+class UpdateWorkerRequest extends CustomFormRequest
 {
     /**
      * Determine if the user is authorized to make this request.
@@ -33,24 +33,98 @@ class UpdateWorkerRequest extends FormRequest
             'address' => ['sometimes', 'required', 'string'],
             'gender' => ['sometimes', 'required', 'string', 'in:male,female'],
             'status' => ['sometimes', 'nullable', 'in:active,inactive,suspended'],
-            'services' => ['sometimes', 'nullable', 'array', 'max:1'],
+            'team_id' => ['sometimes', 'nullable', 'exists:teams,id'],
+            'services' => ['sometimes', 'nullable', 'array'],
             'services.*' => ['exists:services,id'],
+            'work_days' => ['sometimes', 'nullable', 'array', 'min:1'],
+            'work_days.*' => ['string', 'in:saturday,sunday,monday,tuesday,wednesday,thursday,friday'],
             'image' => ['sometimes', 'nullable', 'image', 'mimes:jpeg,png,jpg,gif,svg', 'max:2048'],
         ];
+    }
+
+    public function withValidator($validator)
+    {
+        $validator->after(function ($validator) {
+            $workerId = $this->route('worker') instanceof \App\Models\Worker 
+                ? $this->route('worker')->id 
+                : $this->route('worker');
+            $worker = \App\Models\Worker::find($workerId);
+
+            // Check team_id: Teams only male
+            if ($this->has('team_id') && $this->input('team_id')) {
+                $gender = strtolower($this->input('gender', $worker?->gender ?? ''));
+                if ($gender !== 'male') {
+                    $validator->errors()->add('team_id', __('validation.store_worker.team_male_only'));
+                }
+            }
+
+            // Check services assignment rules
+            if ($this->has('services')) {
+                $serviceIds = $this->input('services', []);
+                if (!empty($serviceIds) && is_array($serviceIds)) {
+                    $services = \App\Models\Service::whereIn('id', $serviceIds)->get();
+                    $teamCodes = \App\Models\Service::getTeamBasedCodes();
+
+                    $nonTeamServices = $services->filter(fn($s) => !in_array($s->service_code, $teamCodes));
+
+                    // If any non-team service (Services 1-5) is selected, max allowed service is 1
+                    if ($nonTeamServices->isNotEmpty() && $services->count() > 1) {
+                        $validator->errors()->add(
+                            'services',
+                            __('validation.store_worker.services_single_allowed')
+                        );
+                    }
+
+                    // Check worker gender matches service allowed genders
+                    $workerGender = $this->input('gender', $worker?->gender ?? '');
+                    if (!empty($workerGender)) {
+                        $isAr = app()->getLocale() === 'ar';
+                        foreach ($services as $srv) {
+                            if (! $srv->acceptsGender($workerGender)) {
+                                $allowedAr = implode(' أو ', array_map(fn($g) => $g === 'Female' ? 'إناث' : 'ذكور', $srv->getAllowedGenders()));
+                                $allowedEn = implode(' or ', $srv->getAllowedGenders());
+                                $workerGenderAr = strtolower($workerGender) === 'female' ? 'أنثى' : 'ذكر';
+
+                                $msg = $isAr
+                                    ? "الخدمة ({$srv->name_ar}) مخصصة للعمالة ({$allowedAr}) فقط، ولا يمكن إسناد عامل من جنس ({$workerGenderAr}) إليها."
+                                    : "The service ({$srv->name_en}) only accepts ({$allowedEn}) workers, and cannot be assigned to a ({$workerGender}) worker.";
+
+                                $validator->errors()->add('services', $msg);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Check status change to inactive/suspended when worker has upcoming or in-progress bookings
+            if ($this->has('status') && in_array($this->input('status'), ['inactive', 'suspended'])) {
+                $workerModel = $worker instanceof \App\Models\Worker ? $worker : \App\Models\Worker::find($worker);
+                if ($workerModel && $workerModel->hasUpcomingOrInProgressBookings()) {
+                    $count = $workerModel->activeBookingsCount();
+                    $isAr = app()->getLocale() === 'ar';
+                    $msg = $isAr
+                        ? "لا يمكن تغيير حالة العامل إلى غير نشط لوجود {$count} خدمة/حجز قيد التنفيذ أو قادم مسند إليه."
+                        : "Cannot deactivate this worker while they have {$count} upcoming or in-progress booking(s) assigned to them.";
+
+                    $validator->errors()->add('status', $msg);
+                }
+            }
+        });
     }
 
     public function messages()
     {
         return [
-            'name.required' => 'Please fill all required worker information before saving.',
-            'nationality.required' => 'Please fill all required worker information before saving.',
-            'phone_number.required' => 'Please fill all required worker information before saving.',
-            'phone_number.unique' => 'Phone number is already used by another worker.',
-            'id_number.required' => 'Please fill all required worker information before saving.',
-            'id_number.unique' => 'ID number is already used by another worker.',
-            'address.required' => 'Please fill all required worker information before saving.',
-            'gender.required' => 'Please fill all required worker information before saving.',
-            'services.max' => 'This worker is already assigned to a service. A worker can only be assigned to one service.',
+            'name.required' => __('validation.store_worker.name_required'),
+            'nationality.required' => __('validation.store_worker.nationality_required'),
+            'phone_number.required' => __('validation.store_worker.phone_number_required'),
+            'phone_number.unique' => __('validation.store_worker.phone_number_unique'),
+            'id_number.required' => __('validation.store_worker.id_number_required'),
+            'id_number.unique' => __('validation.store_worker.id_number_unique'),
+            'address.required' => __('validation.store_worker.address_required'),
+            'gender.required' => __('validation.store_worker.gender_required'),
+            'gender.in' => __('validation.store_worker.gender_in'),
+            'services.max' => __('validation.store_worker.services_max'),
             'status.in' => __('validation.store_worker.status_in'),
             'services.array' => __('validation.store_worker.services_array'),
             'services.*.exists' => __('validation.store_worker.services_exists'),

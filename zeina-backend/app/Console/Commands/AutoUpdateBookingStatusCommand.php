@@ -56,8 +56,25 @@ class AutoUpdateBookingStatusCommand extends Command
                     continue;
                 }
 
-                DB::transaction(function () use ($visit, $booking) {
-                    $visit->update(['status' => 'inService']);
+                // Enforce operational readiness: driver for visit date, team (if team service), workers (if worker service)
+                $opsService = app(\App\Service\Admin\DailyOperationsService::class);
+                try {
+                    $opsService->validateOperationalReadiness($booking, $visit->visit_date);
+                } catch (\Illuminate\Validation\ValidationException $ve) {
+                    $reason = collect($ve->errors())->flatten()->first();
+                    $booking->update([
+                        'is_at_risk' => true,
+                        'at_risk_reason' => $reason,
+                    ]);
+                    $this->warn("Skipping auto-start for Visit ID {$visit->id} (Booking ID {$booking->id}): {$reason}");
+                    continue;
+                }
+
+                DB::transaction(function () use ($visit, $booking, $now) {
+                    $visit->update([
+                        'status' => 'inService',
+                        'actual_start_time' => $visit->actual_start_time ?: ($visit->start_time ?: $now->format('H:i')),
+                    ]);
 
                     if ($booking->status === 'Upcoming') {
                         $booking->update(['status' => 'inService']);
@@ -105,6 +122,20 @@ class AutoUpdateBookingStatusCommand extends Command
 
         foreach ($upcomingDirectBookings as $booking) {
             try {
+                // Enforce operational readiness: driver for booking date, team (if team service), workers (if worker service)
+                $opsService = app(\App\Service\Admin\DailyOperationsService::class);
+                try {
+                    $opsService->validateOperationalReadiness($booking, $booking->booking_date);
+                } catch (\Illuminate\Validation\ValidationException $ve) {
+                    $reason = collect($ve->errors())->flatten()->first();
+                    $booking->update([
+                        'is_at_risk' => true,
+                        'at_risk_reason' => $reason,
+                    ]);
+                    $this->warn("Skipping auto-start for Booking ID {$booking->id}: {$reason}");
+                    continue;
+                }
+
                 DB::transaction(function () use ($booking) {
                     $booking->update(['status' => 'inService']);
                     BookingHistory::create([
@@ -154,8 +185,11 @@ class AutoUpdateBookingStatusCommand extends Command
                     continue;
                 }
 
-                DB::transaction(function () use ($visit, $booking) {
-                    $visit->update(['status' => 'completed']);
+                DB::transaction(function () use ($visit, $booking, $now) {
+                    $visit->update([
+                        'status' => 'completed',
+                        'actual_end_time' => $visit->actual_end_time ?: ($visit->end_time ?: $now->format('H:i')),
+                    ]);
 
                     // Check if ALL visits under this parent booking are now completed
                     $allVisitsCompleted = !BookingVisit::where('booking_id', $booking->id)
@@ -185,6 +219,12 @@ class AutoUpdateBookingStatusCommand extends Command
                             'current_status' => 'completed',
                         ]
                     ));
+
+                    // Notify Admins of auto-completed booking
+                    $admins = \App\Models\User::whereIn('type', ['super_admin', 'operation'])->get();
+                    foreach ($admins as $admin) {
+                        $admin->notify(new \App\Notifications\AdminBookingEventNotification('completed', $booking));
+                    }
                 }
                 $this->info("Booking Visit ID {$visit->id} (Booking ID {$booking->id}) transitioned to completed.");
                 Log::info("Booking Visit ID {$visit->id} (Booking ID {$booking->id}) transitioned to completed.");
@@ -231,6 +271,12 @@ class AutoUpdateBookingStatusCommand extends Command
                             'current_status' => 'completed',
                         ]
                     ));
+
+                    // Notify Admins of auto-completed booking
+                    $admins = \App\Models\User::whereIn('type', ['super_admin', 'operation'])->get();
+                    foreach ($admins as $admin) {
+                        $admin->notify(new \App\Notifications\AdminBookingEventNotification('completed', $booking));
+                    }
                 }
                 $this->info("Booking ID {$booking->id} transitioned directly to completed.");
                 Log::info("Booking ID {$booking->id} transitioned directly to completed.");

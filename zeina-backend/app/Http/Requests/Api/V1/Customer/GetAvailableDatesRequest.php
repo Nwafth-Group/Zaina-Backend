@@ -4,10 +4,10 @@ namespace App\Http\Requests\Api\V1\Customer;
 
 use App\Models\Service;
 use App\Traits\ParsesChildAgeGroups;
-use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\Api\V1\CustomFormRequest;
 use Illuminate\Support\Facades\Log;
 
-class GetAvailableDatesRequest extends FormRequest
+class GetAvailableDatesRequest extends CustomFormRequest
 {
     use ParsesChildAgeGroups;
 
@@ -30,10 +30,54 @@ class GetAvailableDatesRequest extends FormRequest
         $mergeData = [];
         $mergeData['child_age_groups'] = $this->parseChildAgeGroups();
 
+        if ($this->has('selected_options') && !$this->has('options')) {
+            $mergeData['options'] = $this->input('selected_options');
+        }
+
+        if ($this->has('duration')) {
+            $mergeData['duration'] = (int) $this->input('duration');
+        }
+        if ($this->has('service_id')) {
+            $mergeData['service_id'] = (int) $this->input('service_id');
+        }
+        if ($this->has('address_id')) {
+            $mergeData['address_id'] = (int) $this->input('address_id');
+        }
+        if ($this->has('workers_count')) {
+            $mergeData['workers_count'] = (int) $this->input('workers_count');
+        }
+
         if ($service) {
-            if (!$this->filled('worker_gender')) {
-                $genderOptions = $service->worker_gender_options ?? [];
-                $mergeData['worker_gender'] = count($genderOptions) > 0 ? $genderOptions[0] : 'Female';
+            $isTeamService = $service->isTeamBased();
+            if ($isTeamService) {
+                if (!$this->filled('duration')) {
+                    $mergeData['duration'] = (int) ($service->default_duration ?? 2);
+                }
+                if (!$this->filled('workers_count')) {
+                    $mergeData['workers_count'] = (int) ($service->min_workers ?? 3);
+                }
+                if (!$this->filled('worker_gender')) {
+                    $mergeData['worker_gender'] = 'Male';
+                }
+            } elseif ($service->service_code === 'PEDICURE_MANICURE') {
+                $mergeData['worker_gender'] = 'Female';
+                $bookingService = app(\App\Service\Customer\CustomerBookingService::class);
+                $persons = (int) ($this->input('number_of_persons') ?? 1);
+                $minWorkers = $bookingService->calculateMinimumPedicureWorkers($service, $persons);
+                $workersCount = $this->filled('workers_count') ? (int) $this->input('workers_count') : $minWorkers;
+                $mergeData['workers_count'] = $workersCount;
+                $mergeData['duration'] = $bookingService->calculatePedicureDuration($service, $persons, $workersCount);
+            } else {
+                if (!$this->filled('duration')) {
+                    $mergeData['duration'] = (int) ($service->default_duration ?? 2);
+                }
+                if (!$this->filled('workers_count')) {
+                    $mergeData['workers_count'] = (int) ($service->min_workers ?? 1);
+                }
+                if (!$this->filled('worker_gender')) {
+                    $genderOptions = $service->worker_gender_options ?? [];
+                    $mergeData['worker_gender'] = count($genderOptions) > 0 ? $genderOptions[0] : 'Female';
+                }
             }
         }
 
@@ -47,17 +91,24 @@ class GetAvailableDatesRequest extends FormRequest
         $serviceId = $this->input('service_id');
         $service = $serviceId ? Service::find($serviceId) : null;
         $isBabysitter = $service && $service->service_code === 'BABYSITTER_HOURLY';
+        $isPedicureManicure = $service && $service->service_code === 'PEDICURE_MANICURE';
+        $isTeamService = $service && $service->isTeamBased();
 
         return [
             'service_id' => 'required|exists:services,id',
             'address_id' => 'required|exists:customer_addresses,id',
-            'start_time' => 'required|date_format:H:i',
-            'duration' => 'required|integer',
-            'worker_gender' => ($isBabysitter ? 'nullable' : 'required') . '|string|in:Male,Female',
-            'workers_count' => ($isBabysitter ? 'nullable' : 'required') . '|integer|min:1',
+            'start_time' => ($isTeamService ? 'nullable' : 'required') . '|date_format:H:i',
+            'duration' => ($isTeamService || $isPedicureManicure ? 'nullable' : 'required') . '|integer',
+            'worker_gender' => ($isBabysitter || $isTeamService || $isPedicureManicure ? 'nullable' : 'required') . '|string|in:Male,Female',
+            'workers_count' => ($isBabysitter || $isTeamService || $isPedicureManicure ? 'nullable' : 'required') . '|integer|min:1',
+            'number_of_persons' => ($isPedicureManicure ? 'required' : 'nullable') . '|integer|min:1',
             'number_of_children' => ($isBabysitter ? 'required' : 'nullable') . '|integer|min:1',
             'child_age_groups' => $isBabysitter ? 'required|array|min:1' : 'nullable|array',
             'child_age_groups.*' => 'integer|exists:service_child_age_groups,id',
+            'options' => 'nullable|array',
+            'options.*.id' => 'required_with:options|integer|exists:service_options,id',
+            'options.*.quantity' => 'required_with:options|integer|min:1',
+            'selected_options' => 'nullable|array',
             'note' => 'nullable|string',
         ];
     }
@@ -165,11 +216,21 @@ class GetAvailableDatesRequest extends FormRequest
                     $workersCount = $this->input('workers_count');
                     if ($workersCount !== null && $workersCount !== '') {
                         $workersCount = (int) $workersCount;
+                        $maxWorkers = $service->max_workers ?? 10;
+                        $maxAllowedWorkers = min($numberOfPersons, $maxWorkers);
+
                         if ($workersCount < $calculatedMinWorkers) {
                             $isArabic = app()->getLocale() === 'ar';
                             $msg = $isArabic
                                 ? "الحد الأدنى للعمالة المطلوبة لعدد {$numberOfPersons} أشخاص هو {$calculatedMinWorkers} عاملة."
                                 : "Minimum required workers for {$numberOfPersons} person(s) is {$calculatedMinWorkers}.";
+                            $validator->errors()->add('workers_count', $msg);
+                        }
+                        if ($workersCount > $maxAllowedWorkers) {
+                            $isArabic = app()->getLocale() === 'ar';
+                            $msg = $isArabic
+                                ? "الحد الأقصى للعمالة المسموح به لهذا الحجز هو {$maxAllowedWorkers} عاملة."
+                                : "Maximum allowed workers for this booking is {$maxAllowedWorkers}.";
                             $validator->errors()->add('workers_count', $msg);
                         }
                     }

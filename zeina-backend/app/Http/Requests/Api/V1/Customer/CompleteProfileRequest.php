@@ -2,9 +2,9 @@
 
 namespace App\Http\Requests\Api\V1\Customer;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\Api\V1\CustomFormRequest;
 
-class CompleteProfileRequest extends FormRequest
+class CompleteProfileRequest extends CustomFormRequest
 {
     /**
      * Determine if the user is authorized to make this request.
@@ -31,6 +31,7 @@ class CompleteProfileRequest extends FormRequest
             // 'code'           => ['required', 'string', 'max:10'],
             'email'           => ['required', 'email', 'max:255', 'unique:users,email,' . $userId],
             'gender'          => ['required', 'in:Male,Female'],
+            'preferred_language' => ['nullable', 'string', 'in:ar,en'],
             'image' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:4096'],
             'referral_code'   => ['nullable', 'string', 'exists:users,referral_code'],
         ];

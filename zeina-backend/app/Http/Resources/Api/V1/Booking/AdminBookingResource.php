@@ -27,6 +27,7 @@ class AdminBookingResource extends JsonResource
                 ? trim(($this->customer->first_name ?? '') . ' ' . ($this->customer->last_name ?? ''))
                 : null,
             'customer_phone' => $this->customer?->phone_number,
+            'service_id' => $this->service_id,
             'service_name' => $this->service
                 ? ($lang === 'ar' ? $this->service->name_ar : $this->service->name_en)
                 : null,
@@ -35,8 +36,25 @@ class AdminBookingResource extends JsonResource
                 ? Carbon::parse($this->start_time)->format('h:i A') . ' - ' . Carbon::parse($this->end_time)->format('h:i A')
                 : null,
             'workers_count' => $this->relationLoaded('workers') ? $this->workers->count() : 0,
+            'worker_name' => $this->relationLoaded('workers') && $this->workers->count() > 0
+                ? $this->workers->map(fn($w) => $w->name ?? trim(($w->first_name ?? '') . ' ' . ($w->last_name ?? '')))->filter()->join(', ')
+                : null,
+            'workers' => $this->relationLoaded('workers') ? $this->workers->map(fn($w) => [
+                'id' => $w->id,
+                'name' => $w->name ?? trim(($w->first_name ?? '') . ' ' . ($w->last_name ?? '')),
+            ]) : [],
             'number_of_workers' => (int) ($this->number_of_workers ?? ($this->relationLoaded('workers') ? $this->workers->count() : 0)),
             'worker_gender' => $this->worker_gender,
+            'team_id' => $this->team_id,
+            'team' => $this->team ? [
+                'id' => $this->team->id,
+                'code' => $this->team->code,
+                'name' => $lang === 'ar' ? $this->team->name_ar : $this->team->name_en,
+            ] : null,
+            'is_team_based' => !empty($this->team_id) || ($this->service && $this->service->isTeamBased()),
+            'selected_options' => is_array($this->selected_options)
+                ? $this->selected_options
+                : json_decode($this->selected_options ?? '[]', true),
             'assignment_status' => ($this->relationLoaded('workers') && $this->workers->count() >= (int) ($this->number_of_workers ?? 1)) ? 'assigned' : 'pending_assignment',
             'visit_type' => $this->visit_type ?? 'single_visit',
             'pricing_type' => $this->service?->pricing_type ?? 'per_service',

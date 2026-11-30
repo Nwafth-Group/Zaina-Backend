@@ -87,18 +87,11 @@ class UserController extends Controller
             $query->whereDate('created_at', '<=', $request->input('date_to'));
         }
 
-        // Filter by location (default addresses of customers)
-        if ($request->filled('city_id') || $request->filled('area_id')) {
+        // Filter by location (service zone of default customer addresses)
+        if ($request->filled('service_zone_id')) {
             $query->whereHas('addresses', function ($aQuery) use ($request) {
-                $aQuery->where('is_active', true);
-                if ($request->filled('area_id')) {
-                    $aQuery->where('area_id', $request->input('area_id'));
-                } elseif ($request->filled('city_id')) {
-                    $cityIds = is_array($request->input('city_id'))
-                        ? $request->input('city_id')
-                        : explode(',', $request->input('city_id'));
-                    $aQuery->whereIn('city_id', array_filter($cityIds));
-                }
+                $aQuery->where('is_active', true)
+                    ->where('service_zone_id', $request->input('service_zone_id'));
             });
         }
 
@@ -199,14 +192,71 @@ class UserController extends Controller
 
         if ($request->action === 'approve') {
             $user->verification_status = 'approved';
+            $user->rejection_reason = null;
             $user->save();
 
             // Award points to the referrer on approval
-            \App\Service\LoyaltyPointService::awardPointsForReferralApproval($user);
+            try {
+                \App\Service\LoyaltyPointService::awardPointsForReferralApproval($user);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to award referral points on KYC approval to {$user->id}: " . $e->getMessage());
+            }
+
+            // 1. Send SMS
+            try {
+                $displayName = $user->first_name ?? $user->name ?? '';
+                $smsMessage = __('sms.kyc_approved_sms', ['name' => $displayName]);
+                app(\App\Service\SmsService::class)->sendSms($user->phone_number, $smsMessage);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to send KYC approval SMS to {$user->id}: " . $e->getMessage());
+            }
+
+            // 2. Send Email
+            try {
+                if (!empty($user->email)) {
+                    $companyInfo = \App\Models\CompanyInfo::with('media')->first();
+                    \Illuminate\Support\Facades\Mail::to($user->email)->send(new \App\Mail\KycApprovedMail($user, $companyInfo));
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to send KYC approval email to {$user->id}: " . $e->getMessage());
+            }
+
+            // 3. Send Push & Database Notification
+            try {
+                $user->notify(new \App\Notifications\KycStatusNotification('approved'));
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to send KYC approval notification to {$user->id}: " . $e->getMessage());
+            }
         } else {
             $user->verification_status = 'rejected';
-            $user->rejection_reason = $request->rejection_reason; // حفظ سبب الرفض
+            $user->rejection_reason = $request->rejection_reason;
             $user->save();
+
+            // 1. Send SMS
+            try {
+                $displayName = $user->first_name ?? $user->name ?? '';
+                $smsMessage = __('sms.kyc_rejected_sms', ['name' => $displayName, 'reason' => $request->rejection_reason]);
+                app(\App\Service\SmsService::class)->sendSms($user->phone_number, $smsMessage);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to send KYC rejection SMS to {$user->id}: " . $e->getMessage());
+            }
+
+            // 2. Send Email
+            try {
+                if (!empty($user->email)) {
+                    $companyInfo = \App\Models\CompanyInfo::with('media')->first();
+                    \Illuminate\Support\Facades\Mail::to($user->email)->send(new \App\Mail\KycRejectedMail($user, $request->rejection_reason, $companyInfo));
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to send KYC rejection email to {$user->id}: " . $e->getMessage());
+            }
+
+            // 3. Send Push & Database Notification
+            try {
+                $user->notify(new \App\Notifications\KycStatusNotification('rejected', $request->rejection_reason));
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error("Failed to send KYC rejection notification to {$user->id}: " . $e->getMessage());
+            }
         }
 
         return $this->successResponse(null,
@@ -238,6 +288,11 @@ class UserController extends Controller
         }
         $user->save();
 
+        if ($user->status === 'inactive') {
+            $user->tokens()->delete();
+            $user->devices()->delete();
+        }
+
         return $this->successResponse(new UserResource($user->load('roles')), __('messages.user_updated'));
     }
 
@@ -253,6 +308,11 @@ class UserController extends Controller
 
         $user->status = ($user->status === 'active') ? 'inactive' : 'active';
         $user->save();
+
+        if ($user->status === 'inactive') {
+            $user->tokens()->delete();
+            $user->devices()->delete();
+        }
 
         return $this->successResponse(null, __('messages.user_status_toggled', ['status' => $user->status]));
     }

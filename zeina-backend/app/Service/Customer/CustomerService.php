@@ -15,7 +15,7 @@ class CustomerService
      */
     public function listServices(array $filters): \Illuminate\Database\Eloquent\Collection
     {
-        $query = Service::with(['category', 'media', 'startingPrice'])
+        $query = Service::with(['category', 'media'])
             ->where('status', 'active');
 
         if (!empty($filters['type'])) {
@@ -35,7 +35,7 @@ class CustomerService
             abort(404, __('messages.service_not_available'));
         }
 
-        $service->load(['rules', 'media', 'schedules', 'childAgeGroups']);
+        $service->load(['rules', 'media', 'schedules', 'childAgeGroups', 'options', 'teams.workers', 'serviceZones']);
 
         $userId = auth('sanctum')->id();
         $activeWorkers = $service->workers()

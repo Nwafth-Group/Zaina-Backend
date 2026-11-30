@@ -26,15 +26,24 @@ class BookingStatusService
     {
         $currentStatus = $booking->status;
 
-        // Prevent cancelling or moving backwards if inService, completed, or cancelled
-        if ($currentStatus === 'inService' && ($status === BookingStatus::Upcoming || $status === BookingStatus::Cancelled)) {
-            throw new \Exception('Cannot cancel or revert a booking that is currently in service. / لا يمكن إلغاء أو تعديل حالة حجز قيد التنفيذ.', 400);
-        }
+        // Prevent moving backwards if completed or cancelled
         if ($currentStatus === 'completed') {
             throw new \Exception('Cannot change status of a completed booking. / لا يمكن تغيير حالة حجز مكتمل بالفعل.', 400);
         }
         if ($currentStatus === 'cancelled') {
             throw new \Exception('Cannot change status of a cancelled booking. / لا يمكن تغيير حالة حجز ملغي بالفعل.', 400);
+        }
+
+        // Admin can cancel anytime!
+        if ($status === BookingStatus::Cancelled) {
+            $bookingService = app(BookingService::class);
+            $bookingService->cancelBooking($booking->id, $actor->id, $note, true);
+
+            return $booking->load(['customer', 'service', 'workers']);
+        }
+
+        if ($currentStatus === 'inService' && $status === BookingStatus::Upcoming) {
+            throw new \Exception('Cannot revert a booking in service to upcoming without rescheduling. / لا يمكن إرجاع حجز قيد التنفيذ إلى مؤكد إلا من خلال إعادة الجدولة.', 400);
         }
 
         // Specific status validation rules
@@ -44,11 +53,22 @@ class BookingStatusService
             if ($today !== $bookingDate) {
                 throw new \Exception('Cannot change status to In Service unless today is the scheduled booking date. / لا يمكن تغيير الحالة إلى قيد التنفيذ إلا في يوم الخدمة المجدول.', 400);
             }
+
+            // Enforce operational readiness: driver on date, team, and workers
+            /*
+            $opsService = app(DailyOperationsService::class);
+            try {
+                $opsService->validateOperationalReadiness($booking, $bookingDate);
+            } catch (\Illuminate\Validation\ValidationException $ve) {
+                $msg = collect($ve->errors())->flatten()->first();
+                throw new \Exception($msg, 400);
+            }
+            */
         }
 
         if ($status === BookingStatus::Completed) {
-            $start = Carbon::parse($booking->booking_date.' '.$booking->start_time, 'Africa/Cairo');
-            $end = Carbon::parse($booking->booking_date.' '.$booking->end_time, 'Africa/Cairo');
+            $start = Carbon::parse($booking->booking_date . ' ' . $booking->start_time, 'Africa/Cairo');
+            $end = Carbon::parse($booking->booking_date . ' ' . $booking->end_time, 'Africa/Cairo');
             if ($end->lt($start)) {
                 $end->addDay();
             }
@@ -56,6 +76,18 @@ class BookingStatusService
             if (Carbon::now('Africa/Cairo')->lt($end)) {
                 throw new \Exception('Cannot change status to Completed unless the booking end time has passed. / لا يمكن تغيير الحالة إلى مكتمل إلا بعد انتهاء وقت الخدمة المجدول.', 400);
             }
+
+            // Enforce operational readiness: driver on date, team, and workers
+            /*
+            $bookingDate = Carbon::parse($booking->booking_date, 'Africa/Cairo')->toDateString();
+            $opsService = app(DailyOperationsService::class);
+            try {
+                $opsService->validateOperationalReadiness($booking, $bookingDate);
+            } catch (\Illuminate\Validation\ValidationException $ve) {
+                $msg = collect($ve->errors())->flatten()->first();
+                throw new \Exception($msg, 400);
+            }
+            */
         }
 
         if ($status === BookingStatus::Cancelled) {
@@ -78,7 +110,7 @@ class BookingStatusService
                 'created_by' => $actor->id,
             ]);
 
-             if ($status === BookingStatus::Completed) {
+            if ($status === BookingStatus::Completed) {
                 \App\Service\LoyaltyPointService::awardPointsForCompletedBooking($booking);
             }
 
@@ -114,6 +146,12 @@ class BookingStatusService
                                 'current_status' => 'completed',
                             ]
                         ));
+
+                        // Notify Admins of completed booking
+                        $admins = User::whereIn('type', ['super_admin', 'operation'])->get();
+                        foreach ($admins as $admin) {
+                            $admin->notify(new \App\Notifications\AdminBookingEventNotification('completed', $booking));
+                        }
                     }
                 }
             } catch (\Exception $ex) {

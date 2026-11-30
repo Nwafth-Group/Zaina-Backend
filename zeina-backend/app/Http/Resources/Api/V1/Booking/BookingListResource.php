@@ -48,6 +48,7 @@ class BookingListResource extends JsonResource
         return [
             'booking_id' => $this->id,
             'booking_reference' => $this->booking_ref,
+            'service_id' => $this->service_id,
             'service_name' => $serviceName,
             'service_date' => $this->booking_date,
             'start_time' => Carbon::parse($this->start_time)->format('H:i'),
@@ -57,11 +58,23 @@ class BookingListResource extends JsonResource
             'first_schedule_date_formatted' => $firstVisitFormatted,
             'booking_status' => $this->status,
             'visit_type' => $this->visit_type ?? 'single_visit',
+            'team_id' => $this->team_id,
+            'team' => $this->relationLoaded('team') && $this->team ? [
+                'id' => $this->team->id,
+                'code' => $this->team->code,
+                'name' => $lang === 'ar' ? $this->team->name_ar : $this->team->name_en,
+            ] : null,
+            'selected_options' => is_array($this->selected_options)
+                ? $this->selected_options
+                : json_decode($this->selected_options ?? '[]', true),
             'visit_schedule' => $this->relationLoaded('visits') && $this->visits ? $this->visits->map(fn($v) => [
+                'id' => $v->id,
                 'visit_date' => $v->visit_date,
                 'visit_day' => Carbon::parse($v->visit_date)->isoFormat('dddd'),
                 'start_time' => Carbon::parse($v->start_time)->format('H:i'),
                 'end_time' => Carbon::parse($v->end_time)->format('H:i'),
+                'actual_start_time' => $v->actual_start_time ? Carbon::parse($v->actual_start_time)->format('H:i') : null,
+                'actual_end_time' => $v->actual_end_time ? Carbon::parse($v->actual_end_time)->format('H:i') : null,
                 'duration' => (int) ceil($this->duration_minutes / 60),
                 'visit_status' => $v->status,
             ])->values()->toArray() : [],
@@ -81,6 +94,9 @@ class BookingListResource extends JsonResource
                 'duration' => (int) ceil($this->duration_minutes / 60),
                 'status' => $this->status,
                 'visit_type' => $this->visit_type ?? 'single_visit',
+                'selected_options' => is_array($this->selected_options)
+                    ? $this->selected_options
+                    : json_decode($this->selected_options ?? '[]', true),
                 'is_reviewed' => \App\Models\Review::where('booking_id', $this->id)
                     ->where('customer_id', $this->customer_id ?? auth()->id())
                     ->exists(),

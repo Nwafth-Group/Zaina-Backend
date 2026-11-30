@@ -131,6 +131,31 @@
             line-height: 1.6;
         }
 
+        /* Items Table styling */
+        .items-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 5px;
+        }
+
+        .items-table th {
+            background-color: #FDF0F3;
+            color: #1F2937;
+            font-weight: bold;
+            font-size: 10.5pt;
+            padding: 8px 10px;
+            border: 1px solid #F8D7E3;
+            text-align: {{ $lang === 'ar' ? 'right' : 'left' }};
+        }
+
+        .items-table td {
+            padding: 8px 10px;
+            font-size: 10pt;
+            border: 1px solid #FCE4EC;
+            color: #333333;
+            vertical-align: middle;
+        }
+
         /* Text alignment helpers */
         .text-right {
             text-align: right;
@@ -324,6 +349,50 @@
             </div>
         </div>
 
+        @if(!empty($selectedOptions))
+        <!-- Selected Items Card for Specialized Services (6 to 12) -->
+        <div class="card">
+            <div class="card-header">{{ $lang === 'ar' ? (!empty($isOfficeClinic) ? 'تفاصيل الخدمة والخيارات المطلوبة' : 'تفاصيل البنود والكميات المطلوبة') : (!empty($isOfficeClinic) ? 'Selected Service Options' : 'Selected Items & Options') }}</div>
+            <div class="card-body">
+                <table class="items-table">
+                    <thead>
+                        <tr>
+                            @if(!empty($isOfficeClinic))
+                                <th style="width: 70%;">{{ $lang === 'ar' ? 'البند / الخيار' : 'Item / Option' }}</th>
+                                <th style="width: 30%; text-align: {{ $lang === 'ar' ? 'left' : 'right' }};">{{ $lang === 'ar' ? 'السعر' : 'Price' }}</th>
+                            @else
+                                <th style="width: 45%;">{{ $lang === 'ar' ? 'البند' : 'Item' }}</th>
+                                <th style="width: 20%; text-align: center;">{{ $lang === 'ar' ? 'سعر الوحدة' : 'Unit Price' }}</th>
+                                <th style="width: 15%; text-align: center;">{{ $lang === 'ar' ? 'الكمية' : 'Qty' }}</th>
+                                <th style="width: 20%; text-align: {{ $lang === 'ar' ? 'left' : 'right' }};">{{ $lang === 'ar' ? 'الإجمالي' : 'Total' }}</th>
+                            @endif
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach($selectedOptions as $opt)
+                            @php
+                                $optName = $lang === 'ar' ? ($opt['name_ar'] ?? $opt['name_en'] ?? '—') : ($opt['name_en'] ?? $opt['name_ar'] ?? '—');
+                                $unitPrice = (float) ($opt['unit_price'] ?? 0);
+                                $qty = (int) ($opt['quantity'] ?? 1);
+                                $itemTotal = (float) ($opt['total_price'] ?? ($unitPrice * $qty));
+                            @endphp
+                            <tr>
+                                <td><strong>{{ $optName }}</strong></td>
+                                @if(!empty($isOfficeClinic))
+                                    <td style="text-align: {{ $lang === 'ar' ? 'left' : 'right' }}; font-weight: bold; color: #F45B8C;">{{ number_format($itemTotal, 2) }} {{ $currency }}</td>
+                                @else
+                                    <td style="text-align: center;">{{ number_format($unitPrice, 2) }} {{ $currency }}</td>
+                                    <td style="text-align: center;">{{ $qty }}</td>
+                                    <td style="text-align: {{ $lang === 'ar' ? 'left' : 'right' }}; font-weight: bold; color: #F45B8C;">{{ number_format($itemTotal, 2) }} {{ $currency }}</td>
+                                @endif
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        @endif
+
         <!-- 4. Booking details Card -->
         <div class="card">
             <div class="card-header">{{ $lang === 'ar' ? 'تفاصيل الحجز والزيارات' : 'Booking Details' }}</div>
@@ -349,8 +418,13 @@
                             <div class="value">{{ $durationHours }} {{ $lang === 'ar' ? 'ساعات' : 'Hours' }}</div>
                         </td>
                         <td>
-                            <div class="label">{{ $lang === 'ar' ? 'عدد العمالة المطلوبة' : 'Number of Workers' }}</div>
-                            <div class="value">{{ $workersCount }}</div>
+                            @if(!empty($team))
+                                <div class="label">{{ $lang === 'ar' ? 'فريق العمل المسند' : 'Assigned Team' }}</div>
+                                <div class="value">{{ $team['name'] }} ({{ $team['code'] }})</div>
+                            @else
+                                <div class="label">{{ $lang === 'ar' ? 'عدد العمالة المطلوبة' : 'Number of Workers' }}</div>
+                                <div class="value">{{ $workersCount }}</div>
+                            @endif
                         </td>
                     </tr>
                     <tr>
@@ -371,13 +445,23 @@
 
         <!-- 5. Allocated Worker Details -->
         @php
-            $workerTitlesAr = [
+            $isSingleWorker = count($allocatedWorkers) === 1;
+
+            $femaleTitlesAr = [
                 0 => 'تفاصيل العاملة الأولى',
                 1 => 'تفاصيل العاملة الثانية',
                 2 => 'تفاصيل العاملة الثالثة',
                 3 => 'تفاصيل العاملة الرابعة',
                 4 => 'تفاصيل العاملة الخامسة',
             ];
+            $maleTitlesAr = [
+                0 => 'تفاصيل العامل الأول',
+                1 => 'تفاصيل العامل الثاني',
+                2 => 'تفاصيل العامل الثالث',
+                3 => 'تفاصيل العامل الرابع',
+                4 => 'تفاصيل العامل الخامس',
+            ];
+
             $workerTitlesEn = [
                 0 => 'First Worker Details',
                 1 => 'Second Worker Details',
@@ -389,9 +473,23 @@
 
         @if(!empty($allocatedWorkers))
             @foreach($allocatedWorkers as $idx => $worker)
+                @php
+                    $isFemale = in_array(strtolower($worker['gender'] ?? ''), ['female', 'أنثى', 'f']);
+                    if ($lang === 'ar') {
+                        if ($isSingleWorker) {
+                            $headerTitle = $isFemale ? 'تفاصيل العاملة' : 'تفاصيل العامل';
+                        } else {
+                            $headerTitle = $isFemale
+                                ? ($femaleTitlesAr[$idx] ?? 'تفاصيل العاملة')
+                                : ($maleTitlesAr[$idx] ?? 'تفاصيل العامل');
+                        }
+                    } else {
+                        $headerTitle = $isSingleWorker ? 'Worker Details' : ($workerTitlesEn[$idx] ?? 'Worker Details');
+                    }
+                @endphp
                 <div class="card">
                     <div class="card-header">
-                        {{ $lang === 'ar' ? ($workerTitlesAr[$idx] ?? 'تفاصيل العاملة') : ($workerTitlesEn[$idx] ?? 'Worker Details') }}
+                        {{ $headerTitle }}
                     </div>
                     <div class="card-body">
                         <table class="details-table">
@@ -408,7 +506,7 @@
                             <tr>
                                 <td>
                                     <div class="label">{{ $lang === 'ar' ? 'الجنس' : 'Gender' }}</div>
-                                    <div class="value">{{ $lang === 'ar' && strtolower($worker['gender']) === 'female' ? 'أنثى' : ($lang === 'ar' ? 'ذكر' : ucfirst($worker['gender'])) }}</div>
+                                    <div class="value">{{ $lang === 'ar' && $isFemale ? 'أنثى' : ($lang === 'ar' ? 'ذكر' : ucfirst($worker['gender'])) }}</div>
                                 </td>
                                 <td>
                                     <div class="label">{{ $lang === 'ar' ? 'رقم الهوية/الإقامة' : 'ID/Iqama Number' }}</div>

@@ -86,9 +86,20 @@ class AdminBookingDetailResource extends JsonResource
                 'email' => $this->customer->email,
             ] : null,
 
+            'service_id' => $this->service_id,
             'service_name' => $this->service
                 ? ($lang === 'ar' ? $this->service->name_ar : $this->service->name_en)
                 : null,
+            'service' => $this->service ? [
+                'id' => $this->service->id,
+                'service_code' => $this->service->service_code,
+                'name' => $lang === 'ar' ? $this->service->name_ar : $this->service->name_en,
+                'name_ar' => $this->service->name_ar,
+                'name_en' => $this->service->name_en,
+                'default_duration' => $this->service->default_duration,
+                'is_team_based' => $this->service->isTeamBased(),
+            ] : null,
+            'is_team_based' => !empty($this->team_id) || ($this->service && $this->service->isTeamBased()),
 
             'booking_date' => $this->booking_date ? Carbon::parse($this->booking_date)->format('d M, Y') : null,
             'raw_booking_date' => $this->booking_date ? Carbon::parse($this->booking_date)->toDateString() : null,
@@ -101,10 +112,13 @@ class AdminBookingDetailResource extends JsonResource
             'visit_type' => $this->visit_type ?? 'single_visit',
             'visit_number' => (int) ($this->visit_number ?? 1),
             'visit_schedule' => $this->relationLoaded('visits') && $this->visits ? $this->visits->map(fn ($v) => [
+                'id' => $v->id,
                 'visit_date' => $v->visit_date,
                 'visit_day' => Carbon::parse($v->visit_date)->format('l'),
                 'start_time' => Carbon::parse($v->start_time)->format('H:i'),
                 'end_time' => Carbon::parse($v->end_time)->format('H:i'),
+                'actual_start_time' => $v->actual_start_time ? Carbon::parse($v->actual_start_time)->format('H:i') : null,
+                'actual_end_time' => $v->actual_end_time ? Carbon::parse($v->actual_end_time)->format('H:i') : null,
                 'duration' => (int) ceil($v->duration_minutes / 60),
                 'visit_status' => $v->status,
             ])->values()->toArray() : [],
@@ -115,13 +129,22 @@ class AdminBookingDetailResource extends JsonResource
                 : [],
 
             'address' => $address ? [
+                'id' => $address->id,
                 'label' => $address->label,
+                'formatted_address' => $address->formatted_address,
+                'service_zone' => $address->serviceZone ? [
+                    'id' => $address->serviceZone->id,
+                    'name' => $address->serviceZone->name,
+                    'city' => $address->serviceZone->city,
+                    'governorate' => $address->serviceZone->governorate,
+                ] : null,
                 'line' => trim(implode(', ', array_filter([
                     $address->street,
                     $address->building_name,
                     $address->building_no ? "Bld {$address->building_no}" : null,
                     $address->floor ? "Floor {$address->floor}" : null,
                     $address->apartment_no ? "Apt {$address->apartment_no}" : null,
+                    $address->serviceZone?->name,
                 ]))),
                 'phone' => $address->phone_number,
             ] : null,
@@ -140,6 +163,27 @@ class AdminBookingDetailResource extends JsonResource
                 'payment_transaction_id' => $this->payment_transaction_id ?? '',
                 'payment_method' => $this->payment_method,
             ],
+
+            'team_id' => $this->team_id,
+            'team' => $this->team ? [
+                'id' => $this->team->id,
+                'code' => $this->team->code,
+                'name' => $lang === 'ar' ? $this->team->name_ar : $this->team->name_en,
+                'name_ar' => $this->team->name_ar,
+                'name_en' => $this->team->name_en,
+                'status' => $this->team->status,
+                'workers_count' => $this->team->workers ? $this->team->workers->count() : 0,
+                'workers' => $this->team->workers ? $this->team->workers->map(fn($w) => [
+                    'id' => $w->id,
+                    'name' => $w->name,
+                    'nationality' => $w->nationality,
+                    'gender' => $w->gender,
+                ])->values() : [],
+            ] : null,
+
+            'selected_options' => is_array($this->selected_options)
+                ? $this->selected_options
+                : json_decode($this->selected_options ?? '[]', true),
 
             'contract_id' => $this->contract_id ?? 1,
             'customer_notes' => $this->customer_notes,

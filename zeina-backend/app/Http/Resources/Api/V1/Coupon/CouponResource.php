@@ -31,40 +31,30 @@ class CouponResource extends JsonResource
             'is_available' => $this->is_available ?? false,
             'user_usage_count' => $this->user_usage_count ?? 0,
 
-            // Count summaries for admin table
-            'users_count' => $this->users_count ?? ($this->relationLoaded('users') ? $this->users->count() : 0),
-            'cities_count' => $this->cities_count ?? ($this->relationLoaded('cities') ? $this->cities->count() : 0),
-            'areas_count' => $this->areas_count ?? ($this->relationLoaded('areas') ? $this->areas->count() : 0),
-            'services_count' => $this->services_count ?? ($this->relationLoaded('services') ? $this->services->count() : 0),
-
-            // Audience
+            // Audience & Geographic Constraints
             'is_for_all_users' => (bool) $this->is_for_all_users,
+            'is_for_all_cities' => (bool) $this->is_for_all_cities,
             'users' => $this->when($this->relationLoaded('users'), function () {
                 return $this->users->map(function ($u) {
                     return [
                         'id' => $u->id,
-                        'name' => $u->first_name.' '.$u->last_name,
-                        'email' => $u->email,
+                        'name' => $u->name,
+                        'phone_number' => $u->phone_number ?? $u->phone,
                     ];
                 });
             }),
 
-            // Locations
-            'is_for_all_cities' => (bool) $this->is_for_all_cities,
-            'cities' => $this->when($this->relationLoaded('cities'), function () {
-                return $this->cities->map(function ($c) {
+            // Count summaries for admin table
+            'users_count' => $this->users_count ?? ($this->relationLoaded('users') ? $this->users->count() : 0),
+            'cities_count' => $this->service_zones_count ?? ($this->relationLoaded('serviceZones') ? $this->serviceZones->count() : 0),
+            'service_zones_count' => $this->service_zones_count ?? ($this->relationLoaded('serviceZones') ? $this->serviceZones->count() : 0),
+            'services_count' => $this->services_count ?? ($this->relationLoaded('services') ? $this->services->count() : ($this->services()->count())),
+            'service_zones' => $this->when($this->relationLoaded('serviceZones'), function () {
+                return $this->serviceZones->map(function ($z) {
                     return [
-                        'id' => $c->id,
-                        'name' => app()->getLocale() === 'ar' ? $c->name_ar : $c->name_en,
-                    ];
-                });
-            }),
-            'areas' => $this->when($this->relationLoaded('areas'), function () {
-                return $this->areas->map(function ($a) {
-                    return [
-                        'id' => $a->id,
-                        'name' => app()->getLocale() === 'ar' ? $a->name_ar : $a->name_en,
-                        'city_id' => $a->city_id,
+                        'id' => $z->id,
+                        'name' => $z->name,
+                        'city' => $z->city,
                     ];
                 });
             }),
@@ -82,6 +72,7 @@ class CouponResource extends JsonResource
                     return [
                         'id' => $service->id,
                         'name' => app()->getLocale() === 'ar' ? $service->name_ar : $service->name_en,
+                        'code' => $service->service_code ?? $service->code,
                         'pivot' => [
                             'allowed_visit_types' => isset($service->pivot->allowed_visit_types)
                                 ? (is_string($service->pivot->allowed_visit_types)

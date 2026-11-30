@@ -30,7 +30,7 @@ class ServiceController extends Controller
     {
         // Filter the listing through the Pipeline (one class per filter).
         $query = app(Pipeline::class)
-            ->send(Service::query()->with(['category', 'media', 'startingPrice', 'workers']))
+            ->send(Service::query()->with(['category', 'media', 'workers', 'serviceZones', 'teams']))
             ->through([
                 SearchFilter::class,
                 StatusFilter::class,
@@ -46,12 +46,28 @@ class ServiceController extends Controller
         $sortDir = strtolower($request->input('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
         $query->orderBy($sortBy, $sortDir);
 
+        if ($request->has('page') || $request->has('per_page')) {
+            $perPage = (int) $request->input('per_page', 15);
+            return $this->successResponse(ServiceResource::collection($query->paginate($perPage)), __('messages.services_retrieved_successfully'));
+        }
+
         return $this->successResponse(ServiceResource::collection($query->get()), __('messages.services_retrieved_successfully'));
     }
 
     public function show($id)
     {
-        $service = Service::with(['category', 'duration', 'rules', 'coverages', 'coverages.city', 'coverages.area', 'priceRules', 'priceRules.city', 'priceRules.area', 'workers', 'schedules', 'childAgeGroups'])->findOrFail($id);
+        $service = Service::with([
+            'category',
+            'rules',
+            'workers.media',
+            'workers.services',
+            'teams',
+            'schedules',
+            'childAgeGroups',
+            'serviceZones',
+            'options',
+            'media'
+        ])->findOrFail($id);
 
         return $this->successResponse(new ServiceResource($service), __('messages.service_retrieved_successfully'));
     }
@@ -64,16 +80,18 @@ class ServiceController extends Controller
     {
         $service->load([
             'category',
-            'workers',
+            'rules',
+            'workers.media',
+            'teams.workers',
             'childAgeGroups',
-            'coverages',
-            'coverages.city',
-            'coverages.area',
-            'schedules'
+            'schedules',
+            'serviceZones',
+            'options',
+            'media'
         ]);
 
         $latestBookings = $service->bookings()
-            ->with(['customer', 'service'])
+            ->with(['customer', 'service', 'workers'])
             ->orderByDesc('created_at')
             ->limit(10)
             ->get();

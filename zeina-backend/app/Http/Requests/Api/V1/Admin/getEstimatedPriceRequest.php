@@ -2,9 +2,9 @@
 
 namespace App\Http\Requests\Api\V1\Admin;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\Api\V1\CustomFormRequest;
 
-class getEstimatedPriceRequest extends FormRequest
+class getEstimatedPriceRequest extends CustomFormRequest
 {
     /**
      * Determine if the user is authorized to make this request.
@@ -23,8 +23,7 @@ class getEstimatedPriceRequest extends FormRequest
     {
         return [
             'service_id' => ['required','integer','exists:services,id'],
-            'city_id' => ['required','numeric'],
-            'area_id' => ['required','numeric']
+            'service_zone_id' => ['nullable','numeric','exists:service_zones,id'],
         ];
     }
 }

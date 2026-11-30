@@ -25,7 +25,6 @@ class User extends Authenticatable implements Auditable
      * @var list<string>
      */
     protected $fillable = [
-        'country_id',
         'first_name',
         'id_number',
         'last_name',
@@ -58,6 +57,16 @@ class User extends Authenticatable implements Auditable
 
     protected $guard_name = 'sanctum';
 
+    protected static function booted(): void
+    {
+        static::saved(function (User $user) {
+            if ($user->wasChanged('status') && $user->status === 'inactive') {
+                $user->tokens()->delete();
+                $user->devices()->delete();
+            }
+        });
+    }
+
     /**
      * Get the attributes that should be cast.
      *
@@ -74,11 +83,6 @@ class User extends Authenticatable implements Auditable
     public function addresses()
     {
         return $this->hasMany(CustomerAddress::class, 'user_id');
-    }
-
-    public function country()
-    {
-        return $this->belongsTo(Country::class, 'country_id');
     }
 
     public function media()
@@ -150,19 +154,20 @@ class User extends Authenticatable implements Auditable
         return $this->hasMany(UserDevice::class, 'user_id');
     }
 
+    public function getFcmTokenAttribute()
+    {
+        if ($this->relationLoaded('devices')) {
+            return $this->devices->pluck('fcm_token')->last();
+        }
+        return $this->devices()->latest()->value('fcm_token');
+    }
+
     public function readAnnouncements()
     {
         return $this->belongsToMany(Announcement::class, 'announcement_user', 'user_id', 'announcement_id')
             ->withPivot('read_at')
             ->withTimestamps();
     }
-
-    //    public function readAnnouncements()
-    // {
-    //     return $this->belongsToMany(Announcement::class, 'announcement_user', 'announcement_id', 'user_id')
-    //                 ->withPivot('read_at')
-    //                 ->withTimestamps();
-    // }
 
     public function referralCodes()
     {

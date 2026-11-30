@@ -13,6 +13,8 @@ use App\Models\Review;
 use App\Models\Service;
 use App\Models\ServicePrice;
 use App\Models\ServiceSchedule;
+use App\Models\TransportGroup;
+use App\Models\TransportGroupWorker;
 use App\Models\User;
 use App\Models\Worker;
 use App\Notifications\ReportNotification;
@@ -30,12 +32,11 @@ class BookingService
     public function createBooking($user, array $data)
     {
         // 1. جلب العناوين والخدمة
-        $address = CustomerAddress::with('area')
-            ->where('user_id', $user->id)
+        $address = CustomerAddress::where('user_id', $user->id)
             ->where('is_active', true)
             ->findOrFail($data['address_id']);
 
-        $service = Service::with('duration')->findOrFail($data['service_id']);
+        $service = Service::findOrFail($data['service_id']);
 
         // 2. فحص المحفظة السالبة
         if ($user->wallet_balance < 0) {
@@ -43,7 +44,7 @@ class BookingService
         }
 
         // 3. حساب الأوقات والكتل الثابتة
-        $periodHours = $service->duration->service_period_hours ?? 2;
+        $periodHours = $service->default_duration ?? 2;
         $totalMinutes = $data['periods_count'] * $periodHours * 60;
 
         $start = Carbon::parse($data['start_time']);
@@ -55,56 +56,7 @@ class BookingService
 
         // 4. فحص وتأكيد عمال الخدمة وعدم انشغالهم
         $workerIds = $data['worker_ids'];
-        $areaId = $address->area_id;
-        $cityId = $address->area->city_id;
-
-        foreach ($workerIds as $workerId) {
-            $workerExists = $service->workers()
-                ->where('workers.id', $workerId)
-                ->where('workers.status', 'active')
-                ->exists();
-
-            if (! $workerExists) {
-                throw new \Exception(__('messages.invalid_worker_for_service'), 422);
-            }
-
-            $hasConflict = BookingAssignment::where('worker_id', $workerId)
-                ->where('status', 'active')
-                ->whereHas('booking', function ($q) use ($bookingDate, $startStr, $endStr) {
-                    $q->where('booking_date', $bookingDate)
-                        ->whereIn('status', ['Upcoming', 'inService'])
-                        ->where(function ($timeQ) use ($startStr, $endStr) {
-                            $timeQ->where('start_time', '<', $endStr)->where('end_time', '>', $startStr);
-                        });
-                })
-                ->exists();
-
-            if ($hasConflict) {
-                throw new \Exception(__('messages.worker_already_booked'), 422);
-            }
-        }
-
-        // 5. حساب الأسعار جغرافياً بناءً على النظام الهرمي
-        $today = now()->toDateString();
-        $servicePrice = ServicePrice::where('service_id', $data['service_id'])
-            ->where('city_id', $cityId)
-            ->where(function ($query) use ($areaId) {
-                $query->where('area_id', $areaId)->orWhereNull('area_id');
-            })
-            ->where(function ($q) use ($today) {
-                $q->whereNull('effective_start')->orWhere('effective_start', '<=', $today);
-            })
-            ->where(function ($q) use ($today) {
-                $q->whereNull('effective_end')->orWhere('effective_end', '>=', $today);
-            })
-            ->orderByRaw('area_id IS NULL ASC')
-            ->first();
-
-        if (! $servicePrice) {
-            throw new \Exception(__('messages.service_not_available_in_location'), 400);
-        }
-
-        $pricePerPeriod = (float) $servicePrice->price_per_service_period;
+        $pricePerPeriod = (float) $service->base_price;
         $workersCount = count($workerIds);
         $periodsCount = (int) $data['periods_count'];
         if ($service->service_code === 'DEEP_CLEANING') {
@@ -117,7 +69,7 @@ class BookingService
         $discountAmount = 0;
         $coupon = null;
 
-        if (! empty($data['coupon_code'])) {
+        if (!empty($data['coupon_code'])) {
             $now = now();
             $coupon = Coupon::where('code', $data['coupon_code'])
                 ->where('status', 'active')
@@ -125,7 +77,7 @@ class BookingService
                 ->where('end_date', '>=', $now)
                 ->first();
 
-            if (! $coupon) {
+            if (!$coupon) {
                 throw new \Exception(__('messages.invalid_or_expired_coupon'), 422);
             }
 
@@ -181,7 +133,7 @@ class BookingService
                 ->exists();
 
             $booking = Booking::create([
-                'booking_ref' => 'HC-'.rand(100000, 999999),
+                'booking_ref' => 'HC-' . rand(100000, 999999),
                 'customer_id' => $user->id,
                 'service_id' => $data['service_id'],
                 'address_id' => $data['address_id'],
@@ -205,8 +157,8 @@ class BookingService
                 $user->pointTransactions()->create([
                     'type' => 'redeem',
                     'amount' => (int) ceil($total),
-                    'title_ar' => 'دفع مقابل حجز برقم مرجعي: '.$booking->booking_ref,
-                    'title_en' => 'Payment for Booking Ref: '.$booking->booking_ref,
+                    'title_ar' => 'دفع مقابل حجز برقم مرجعي: ' . $booking->booking_ref,
+                    'title_en' => 'Payment for Booking Ref: ' . $booking->booking_ref,
                 ]);
             } elseif ($paymentMethod === 'wallet') {
                 $user->withdraw($total, 'Payment - Booking', $booking->booking_ref);
@@ -249,7 +201,7 @@ class BookingService
         $booking = Booking::with(['service.rules', 'workers', 'visits', 'customer'])->findOrFail($bookingId);
 
         // Ownership validation (bypassed for admin)
-        if (! $isAdmin && $booking->customer_id !== $userId) {
+        if (!$isAdmin && $booking->customer_id !== $userId) {
             throw new \Exception(__('messages.unauthorized') ?? 'Unauthorized', 403);
         }
 
@@ -282,22 +234,48 @@ class BookingService
             $sortedDates = collect($dates)->sort()->values();
 
             // Update Booking Header
-            $booking->update([
+            $updateData = [
                 'booking_date' => $sortedDates[0],
                 'start_time' => $newStartStr,
                 'end_time' => $newEndStr,
-            ]);
+                'status' => 'Upcoming',
+                'is_at_risk' => false,
+                'rescheduled_at' => now(),
+            ];
+
+            if (!$isAdmin) {
+                $updateData['customer_reschedule_count'] = ($booking->customer_reschedule_count ?? 0) + 1;
+            }
+
+            $booking->update($updateData);
 
             // Update visits
             if ($booking->relationLoaded('visits') && $booking->visits) {
-                foreach ($booking->visits as $index => $visit) {
-                    if (isset($sortedDates[$index])) {
-                        $visit->update([
-                            'visit_date' => $sortedDates[$index],
-                            'start_time' => $newStartStr,
-                            'end_time' => $newEndStr,
-                            'status' => 'Upcoming',
-                        ]);
+                $nonCompletedVisits = $booking->visits->whereNotIn('status', ['completed', 'cancelled'])->values();
+                if ($nonCompletedVisits->count() < $booking->visits->count() && count($sortedDates) === $nonCompletedVisits->count()) {
+                    foreach ($nonCompletedVisits as $index => $visit) {
+                        if (isset($sortedDates[$index])) {
+                            $visit->update([
+                                'visit_date' => $sortedDates[$index],
+                                'start_time' => $newStartStr,
+                                'end_time' => $newEndStr,
+                                'status' => 'Upcoming',
+                            ]);
+                        }
+                    }
+                } else {
+                    foreach ($booking->visits as $index => $visit) {
+                        if (isset($sortedDates[$index])) {
+                            if ($visit->status === 'completed') {
+                                continue;
+                            }
+                            $visit->update([
+                                'visit_date' => $sortedDates[$index],
+                                'start_time' => $newStartStr,
+                                'end_time' => $newEndStr,
+                                'status' => 'Upcoming',
+                            ]);
+                        }
                     }
                 }
             }
@@ -308,8 +286,8 @@ class BookingService
                 'old_status' => 'Upcoming',
                 'new_status' => 'Upcoming',
                 'note' => $isAdmin
-                    ? 'Rescheduled by admin. New schedule starts on: '.$sortedDates[0].' at '.$newStart->format('h:i A')
-                    : 'Rescheduled by customer. New schedule starts on: '.$sortedDates[0].' at '.$newStart->format('h:i A'),
+                    ? 'Rescheduled by admin. New schedule starts on: ' . $sortedDates[0] . ' at ' . $newStart->format('h:i A')
+                    : 'Rescheduled by customer. New schedule starts on: ' . $sortedDates[0] . ' at ' . $newStart->format('h:i A'),
                 'created_by' => $isAdmin ? $userId : $booking->customer_id,
             ]);
 
@@ -327,19 +305,24 @@ class BookingService
     {
         $booking->loadMissing(['visits', 'workers', 'service.rules']);
 
-        // Must be Upcoming status
-        if ($booking->status !== 'Upcoming') {
+        // Must be Upcoming status (bypassed for admin: admin can reschedule anytime)
+        if (!$isAdmin && $booking->status !== 'Upcoming') {
             throw new \Exception(__('messages.booking_not_upcoming', ['status' => $booking->status]), 400);
+        }
+
+        // One-time reschedule limit for customer only (admin is exempted)
+        if (!$isAdmin && ($booking->customer_reschedule_count ?? 0) >= 1) {
+            throw new \Exception(__('messages.reschedule_limit_reached'), 400);
         }
 
         // Allow reschedule rule check (bypassed for admin)
         $rules = $booking->service->rules;
-        if (! $isAdmin && $rules && isset($rules->allow_reschedule) && ! $rules->allow_reschedule) {
+        if (!$isAdmin && $rules && isset($rules->allow_reschedule) && !$rules->allow_reschedule) {
             throw new \Exception(__('messages.rescheduling_not_allowed'), 400);
         }
 
-        // Block reschedule if any visit is completed or inService
-        if ($booking->relationLoaded('visits') && $booking->visits && $booking->visits->isNotEmpty()) {
+        // Block reschedule if any visit is completed or inService (bypassed for admin: admin can reschedule anytime)
+        if (!$isAdmin && $booking->relationLoaded('visits') && $booking->visits && $booking->visits->isNotEmpty()) {
             $nonUpcomingCount = $booking->visits->where('status', '!=', 'Upcoming')->count();
             if ($nonUpcomingCount > 0) {
                 throw new \Exception(__('messages.booking_started_or_completed'), 400);
@@ -347,17 +330,17 @@ class BookingService
         }
 
         // Cut-off timing validation (bypassed for admin)
-        if (! $isAdmin) {
+        if (!$isAdmin) {
             $cutoffHours = $rules ? (int) $rules->reschedule_cutoff_hours : 0;
 
             $earliestVisit = null;
             if ($booking->relationLoaded('visits') && $booking->visits && $booking->visits->isNotEmpty()) {
-                $earliestVisit = $booking->visits->sortBy(fn ($v) => $v->visit_date.' '.$v->start_time)->first();
+                $earliestVisit = $booking->visits->sortBy(fn($v) => $v->visit_date . ' ' . $v->start_time)->first();
             }
 
             $earliestDateTimeStr = $earliestVisit
-                ? ($earliestVisit->visit_date.' '.$earliestVisit->start_time)
-                : ($booking->booking_date.' '.$booking->start_time);
+                ? ($earliestVisit->visit_date . ' ' . $earliestVisit->start_time)
+                : ($booking->booking_date . ' ' . $booking->start_time);
 
             $earliestDateTime = Carbon::parse($earliestDateTimeStr);
 
@@ -372,9 +355,12 @@ class BookingService
             if (count($dates) !== 3) {
                 throw new \Exception(__('messages.select_exactly_3_dates'), 400);
             }
-            // Check all 3 belong to the same week
-            $weeks = collect($dates)->map(fn ($d) => Carbon::parse($d)->startOfWeek(Carbon::SATURDAY)->toDateString())->unique();
-            if ($weeks->count() > 1) {
+            // Check all 3 belong to 1-week window starting from the first visit (e.g. Monday to Monday)
+            $sortedDates = collect($dates)->map(fn($d) => Carbon::parse($d))->sort()->values();
+            $firstDate = $sortedDates->first();
+            $lastDate = $sortedDates->last();
+
+            if ($lastDate->gt($firstDate->copy()->addDays(7))) {
                 throw new \Exception(__('messages.dates_must_belong_to_same_week'), 400);
             }
         } else {
@@ -411,7 +397,7 @@ class BookingService
                 }
             }
 
-            if (! $isValidShift) {
+            if (!$isValidShift) {
                 throw new \Exception(__('messages.time_slot_outside_shifts', ['date' => $date]), 422);
             }
         }
@@ -429,7 +415,7 @@ class BookingService
                         break;
                     }
                 }
-                if (! $isBusy) {
+                if (!$isBusy) {
                     $availableAssigned->push($worker);
                 }
             }
@@ -453,7 +439,7 @@ class BookingService
                         break;
                     }
                 }
-                if (! $isBusy) {
+                if (!$isBusy) {
                     $otherAvailableWorkers->push($worker);
                 }
             }
@@ -501,7 +487,7 @@ class BookingService
         $booking = Booking::with(['service.rules', 'visits', 'customer'])->findOrFail($bookingId);
 
         // 1. Ownership validation (bypassed for admin)
-        if (! $isAdmin && $booking->customer_id !== $userId) {
+        if (!$isAdmin && $booking->customer_id !== $userId) {
             throw new \Exception(__('messages.unauthorized') ?? 'Unauthorized', 403);
         }
 
@@ -536,6 +522,7 @@ class BookingService
                 'refund_points' => $refundPoints,
                 'refund_destination' => $refundDestination,
                 'refund_status' => ($refundDestination ? 'completed' : null),
+                'is_at_risk' => false,
             ]);
 
             // Update booking visits status to cancelled
@@ -543,9 +530,33 @@ class BookingService
                 foreach ($booking->visits as $visit) {
                     $visit->update(['status' => 'cancelled']);
                 }
+            } else {
+                $booking->visits()->update(['status' => 'cancelled']);
             }
 
-            // We keep the assignments active so the client knows what workers were selected,
+            // Cleanup Transportation & Dispatch assignments
+            $affectedGroupIds = TransportGroupWorker::where('booking_id', $booking->id)
+                ->pluck('transport_group_id')
+                ->merge(
+                    DB::table('transport_group_bookings')
+                        ->where('booking_id', $booking->id)
+                        ->pluck('transport_group_id')
+                )
+                ->unique()
+                ->filter()
+                ->values();
+
+            TransportGroupWorker::where('booking_id', $booking->id)->delete();
+            DB::table('transport_group_bookings')->where('booking_id', $booking->id)->delete();
+
+            foreach ($affectedGroupIds as $gId) {
+                $remainingWorkers = TransportGroupWorker::where('transport_group_id', $gId)->count();
+                if ($remainingWorkers === 0) {
+                    TransportGroup::where('id', $gId)->update(['status' => 'not_prepared']);
+                }
+            }
+
+            // We keep the worker assignments record for historical display,
             // but since the booking status is 'cancelled', these workers are free to be assigned elsewhere.
 
             // Adjust Coupon
@@ -561,7 +572,7 @@ class BookingService
                 'booking_id' => $booking->id,
                 'old_status' => 'Upcoming',
                 'new_status' => 'cancelled',
-                'note' => $isAdmin ? 'Cancelled by admin. Reason: '.$reason : 'Cancelled by customer. Reason: '.$reason,
+                'note' => $isAdmin ? 'Cancelled by admin. Reason: ' . $reason : 'Cancelled by customer. Reason: ' . $reason,
                 'created_by' => $isAdmin ? $userId : $booking->customer_id,
             ]);
 
@@ -572,11 +583,24 @@ class BookingService
                     $customer->pointTransactions()->create([
                         'type' => 'earn',
                         'amount' => $refundPoints,
-                        'title_ar' => 'استرداد نقاط للحجز رقم: '.$booking->booking_ref,
-                        'title_en' => 'Refund points for Booking Ref: '.$booking->booking_ref,
+                        'title_ar' => 'استرداد نقاط للحجز رقم: ' . $booking->booking_ref,
+                        'title_en' => 'Refund points for Booking Ref: ' . $booking->booking_ref,
                     ]);
                 } elseif ($refundDestination === 'wallet') {
                     $customer->deposit($refundAmount, 'Refund - Cancelled Booking', $booking->booking_ref);
+                    try {
+                        $customer->notify(new \App\Notifications\WalletNotification(
+                            app()->getLocale() === 'en' ? 'Refund Credited to Wallet' : 'تم استرداد المبلغ إلى المحفظة 💰',
+                            app()->getLocale() === 'en'
+                            ? "An amount of EGP {$refundAmount} for booking ref #{$booking->booking_ref} has been refunded to your wallet."
+                            : "تم استرداد مبلغ {$refundAmount} ج.م للحجز رقم {$booking->booking_ref} إلى محفظتك.",
+                            (float) $refundAmount,
+                            'refund',
+                            ['booking_ref' => $booking->booking_ref]
+                        ));
+                    } catch (\Exception $ex) {
+                        Log::error('Wallet refund notification failure: ' . $ex->getMessage());
+                    }
                 }
             }
 
@@ -591,7 +615,7 @@ class BookingService
                         $body = $lang === 'en'
                             ? "Your booking {$booking->booking_ref} has been cancelled by Admin."
                             : "تم إلغاء حجزك رقم {$booking->booking_ref} بواسطة الإدارة.";
-                        
+
                         $booking->customer->notify(new \App\Notifications\BookingNotification(
                             $title,
                             $body,
@@ -604,19 +628,9 @@ class BookingService
                         ));
                     }
                 } else {
-                    $admins = \App\Models\User::where('type', 'admin')->get();
+                    $admins = \App\Models\User::whereIn('type', ['super_admin', 'operation'])->get();
                     foreach ($admins as $admin) {
-                        $adminTitle = app()->getLocale() === 'ar' ? 'إلغاء حجز من العميل' : 'Customer Booking Cancelled';
-                        $admin->notify(new \App\Notifications\BookingNotification(
-                            $adminTitle,
-                            "Customer {$booking->customer?->full_name} has cancelled booking ref: {$booking->booking_ref}. Reason: " . ($reason ?? 'None'),
-                            $booking->id,
-                            [
-                                'booking_ref' => $booking->booking_ref,
-                                'customer_name' => $booking->customer?->full_name,
-                                'current_status' => 'cancelled',
-                            ]
-                        ));
+                        $admin->notify(new \App\Notifications\AdminBookingEventNotification('cancelled', $booking));
                     }
                 }
             } catch (\Exception $ex) {
@@ -635,13 +649,13 @@ class BookingService
     {
         $booking->loadMissing(['visits', 'service.rules']);
 
-        // Can only cancel Upcoming bookings
-        if ($booking->status !== 'Upcoming') {
+        // Can only cancel Upcoming bookings (bypassed for admin: admin can cancel anytime)
+        if (!$isAdmin && $booking->status !== 'Upcoming') {
             throw new \Exception(__('messages.booking_not_upcoming', ['status' => $booking->status]) ?? 'Booking is not upcoming', 400);
         }
 
-        // Completed or inService visit constraint (blocks both customer and admin)
-        if ($booking->relationLoaded('visits') && $booking->visits && $booking->visits->isNotEmpty()) {
+        // Completed or inService visit constraint (bypassed for admin: admin can cancel anytime)
+        if (!$isAdmin && $booking->relationLoaded('visits') && $booking->visits && $booking->visits->isNotEmpty()) {
             $nonUpcomingCount = $booking->visits->where('status', '!=', 'Upcoming')->count();
             if ($nonUpcomingCount > 0) {
                 throw new \Exception('Cannot cancel a booking that is in service or has completed visits.', 400);
@@ -651,19 +665,19 @@ class BookingService
         $rules = $booking->service->rules;
 
         // Cut-off time validation (bypassed for admin)
-        if (! $isAdmin && $rules) {
-            if (! $rules->allow_cancel) {
+        if (!$isAdmin && $rules) {
+            if (!$rules->allow_cancel) {
                 throw new \Exception('Cancellation is not allowed for this service.', 400);
             }
 
             $earliestVisit = null;
             if ($booking->relationLoaded('visits') && $booking->visits && $booking->visits->isNotEmpty()) {
-                $earliestVisit = $booking->visits->sortBy(fn ($v) => $v->visit_date.' '.$v->start_time)->first();
+                $earliestVisit = $booking->visits->sortBy(fn($v) => $v->visit_date . ' ' . $v->start_time)->first();
             }
 
             $earliestDateTimeStr = $earliestVisit
-                ? ($earliestVisit->visit_date.' '.$earliestVisit->start_time)
-                : ($booking->booking_date.' '.$booking->start_time);
+                ? ($earliestVisit->visit_date . ' ' . $earliestVisit->start_time)
+                : ($booking->booking_date . ' ' . $booking->start_time);
 
             $bookingDateTime = Carbon::parse($earliestDateTimeStr);
             $cutoffHours = (int) $rules->free_cancel_cutoff_hours;
@@ -693,13 +707,19 @@ class BookingService
         $existingReport = Report::query()->where('booking_id', $booking->id)
             ->where('reason', $data['reason'])
             ->where('status', '!=', 'resolved')
-            ->exists();
+            ->latest()
+            ->first();
+
         if ($existingReport) {
-            throw new \Exception(__('messages.open_report_exists'), 400);
+            $reportDate = $existingReport->created_at ? $existingReport->created_at->format('Y-m-d') : null;
+            $message = $reportDate
+                ? __('messages.open_report_exists', ['date' => $reportDate])
+                : __('messages.open_report_exists_generic');
+            throw new \Exception($message, 400);
         }
 
         // 3. إنشاء رقم تذكرة فريد
-        $reportNumber = 'REP-'.date('Ymd').'-'.strtoupper(Str::random(4));
+        $reportNumber = 'REP-' . date('Ymd') . '-' . strtoupper(Str::random(4));
 
         // 4. إنشاء ريكورد البلاغ
         $report = Report::create([
@@ -726,7 +746,7 @@ class BookingService
             $admins = User::whereIn('type', ['super_admin', 'operation'])->get();
             Notification::send($admins, new ReportNotification($report, 'submitted'));
         } catch (\Exception $ex) {
-            Log::error('Failed to send report notification to admins: '.$ex->getMessage());
+            Log::error('Failed to send report notification to admins: ' . $ex->getMessage());
         }
 
         return $report;
@@ -788,6 +808,16 @@ class BookingService
             \App\Service\LoyaltyPointService::awardPointsForReview($booking);
 
             DB::commit();
+
+            // Notify Admins of new customer review
+            try {
+                $admins = User::whereIn('type', ['super_admin', 'operation'])->get();
+                foreach ($admins as $admin) {
+                    $admin->notify(new \App\Notifications\AdminBookingEventNotification('review', $booking));
+                }
+            } catch (\Exception $ex) {
+                Log::error('Review notification to admins failed: ' . $ex->getMessage());
+            }
 
             return true;
 

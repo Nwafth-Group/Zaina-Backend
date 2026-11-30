@@ -16,14 +16,25 @@ class WorkerResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
-        $media = $this->media->where('collection', 'worker/image')->first();
+        $media = $this->media ? ($this->media->where('collection', 'worker/image')->first() ?? $this->media->first()) : null;
 
-        $service = $this->relationLoaded('services') ? $this->services->first() : $this->services()->first();
-        $assignedService = $service ? [
-            'id' => $service->id,
-            'name_ar' => $service->name_ar,
-            'name_en' => $service->name_en,
+        $services = $this->relationLoaded('services') ? $this->services : $this->services()->get();
+        $assignedServices = $services->map(fn($s) => [
+            'id' => $s->id,
+            'name_ar' => $s->name_ar,
+            'name_en' => $s->name_en,
+            'service_code' => $s->service_code,
+        ])->values()->all();
+
+        $primaryService = $services->first();
+        $assignedService = $primaryService ? [
+            'id' => $primaryService->id,
+            'name_ar' => $primaryService->name_ar,
+            'name_en' => $primaryService->name_en,
+            'service_code' => $primaryService->service_code,
         ] : null;
+
+        $team = $this->relationLoaded('team') ? $this->team : $this->team()->first();
 
         return [
             'id' => $this->id,
@@ -35,8 +46,26 @@ class WorkerResource extends JsonResource
             'gender' => $this->gender,
             'rating' => $this->avg_rating,
             'status' => $this->status,
+            'has_active_bookings' => $this->hasUpcomingOrInProgressBookings(),
+            'active_bookings_count' => $this->activeBookingsCount(),
+            'can_change_status' => !$this->hasUpcomingOrInProgressBookings(),
+            'cannot_change_status_reason' => $this->hasUpcomingOrInProgressBookings()
+                ? (app()->getLocale() === 'ar'
+                    ? 'لا يمكن تغيير حالة العامل لوجود خدمات قيد التنفيذ أو قادمة مسندة إليه'
+                    : 'Cannot change worker status while having upcoming or in-progress bookings')
+                : null,
+            'team_id' => $this->team_id,
+            'team' => $team ? [
+                'id' => $team->id,
+                'name_ar' => $team->name_ar,
+                'name_en' => $team->name_en,
+                'code' => $team->code,
+            ] : null,
             'assigned_service' => $assignedService,
-            'services' => ServiceResource::collection($this->whenLoaded('services')),
+            'assigned_services' => $assignedServices,
+            'services' => $assignedServices,
+            'work_days' => $this->getEffectiveWorkDays(),
+            'vacation_days' => $this->getVacationDays(),
             'image' => $media ? (new MediaResource($media))->getFileUrl() : null,
         ];
     }
