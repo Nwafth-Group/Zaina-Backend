@@ -20,6 +20,7 @@ class StoreTeamRequest extends CustomFormRequest
             'code' => ['required', 'string', 'max:50', 'unique:teams,code'],
             'status' => ['required', 'in:active,inactive'],
             'notes' => ['nullable', 'string'],
+            'departure_point_id' => ['nullable', 'integer', 'exists:departure_points,id'],
             'worker_ids' => ['required', 'array', 'min:1'],
             'worker_ids.*' => ['exists:workers,id'],
             'service_ids' => ['nullable', 'array'],

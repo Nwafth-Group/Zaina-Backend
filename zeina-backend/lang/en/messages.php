@@ -339,6 +339,17 @@ return [
     'transport_dispatch_updated_successfully' => 'Transport dispatch details updated successfully.',
     'transport_worker_assigned_successfully' => 'Worker assigned to driver successfully.',
     'transport_worker_unassigned_successfully' => 'Worker unassigned successfully.',
+    'transport_plan_rebuilt_successfully' => 'Transport plan rebuilt successfully.',
+    'transport_settings_saved' => 'Transport settings saved.',
+    'transport_manual_saved' => 'Manual change saved and plan updated.',
+    'transport_manual_removed' => 'The leg was returned to automatic planning.',
+    'transport_manual_does_not_fit' => 'The worker cannot be placed on this bus within the allowed delay.',
+    'transport_manual_others_lose_transport' => 'Refused: the change would leave other workers without a bus.',
+    'transport_manual_leg_not_found' => 'This leg no longer exists. Refresh the page.',
+    'no_transport_available' => 'No transport is available for this time. Please choose another time.',
+    'vehicle_saved_successfully' => 'Vehicle saved successfully.',
+    'vehicle_updated_successfully' => 'Vehicle updated successfully.',
+    'vehicle_deleted_successfully' => 'Vehicle deleted successfully.',
 
     // User & KYC Verification
     'user_approved_success' => 'User account verified and approved successfully.',

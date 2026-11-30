@@ -15,11 +15,22 @@ class ServiceZone extends Model
         'city',
         'polygon_coordinates',
         'status',
+        'departure_point_id',
     ];
 
     protected $casts = [
         'polygon_coordinates' => 'array',
     ];
+
+    public function departurePoint()
+    {
+        return $this->belongsTo(DeparturePoint::class);
+    }
+
+    public function vehicles()
+    {
+        return $this->hasMany(Vehicle::class);
+    }
 
     public function services()
     {

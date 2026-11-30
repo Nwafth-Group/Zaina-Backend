@@ -13,3 +13,4 @@ Schedule::command('bookings:auto-update-status')->everyThirtyMinutes()->withoutO
 Schedule::command('bookings:check-at-risk')->everyTenMinutes()->withoutOverlapping();
 Schedule::command('points:cleanup-expired-referrals')->daily()->withoutOverlapping();
 
+Schedule::command('transport:plan')->everyTenMinutes()->withoutOverlapping();

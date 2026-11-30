@@ -124,6 +124,7 @@ class StoreServiceRequest extends CustomFormRequest
             'end_time' => 'nullable|date_format:H:i|after:start_time',
             'default_duration' => 'required|integer|min:1|max:1440',
             'has_duration_range' => 'nullable|boolean',
+            'flexible_arrival' => 'sometimes|boolean',
             'min_duration' => 'nullable|integer|min:1|max:1440',
             'max_duration' => 'nullable|integer|min:1|max:1440|gte:min_duration',
             'min_workers' => [

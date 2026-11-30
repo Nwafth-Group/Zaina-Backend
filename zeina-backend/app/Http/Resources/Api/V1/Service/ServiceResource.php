@@ -56,6 +56,7 @@ class ServiceResource extends JsonResource
             'end_time' => $this->end_time,
             'default_duration' => $this->default_duration,
             'has_duration_range' => (bool) $this->has_duration_range,
+            'flexible_arrival' => (bool) $this->flexible_arrival,
             'min_duration' => $this->min_duration,
             'max_duration' => $this->max_duration,
             'min_workers' => $this->min_workers,

@@ -28,7 +28,7 @@ class ServiceWriter
         'description_ar', 'description_en', 'status', 'features',
         'service_code', 'available_visit_types', 'terms_ar',
         'terms_en', 'start_time', 'end_time',
-        'default_duration', 'has_duration_range',
+        'default_duration', 'has_duration_range', 'flexible_arrival',
         'min_duration', 'max_duration', 'min_workers', 'max_workers', 'base_price',
         'min_children', 'max_children', 'covered_persons_per_worker',
         'points_redemption_enabled', 'points_redemption_method', 'points_required_fixed', 'points_conversion_rate',

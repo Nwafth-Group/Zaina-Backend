@@ -26,6 +26,7 @@ class TeamResource extends JsonResource
             'code' => $this->code,
             'status' => $this->status,
             'notes' => $this->notes,
+            'departure_point_id' => $this->departure_point_id,
             'workers_count' => $workers->count(),
             'bookings_count' => $this->bookings()->count(),
             'has_active_bookings' => $this->hasUpcomingOrInProgressBookings(),

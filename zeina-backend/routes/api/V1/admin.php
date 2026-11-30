@@ -4,6 +4,8 @@ use App\Http\Controllers\Api\V1\Admin\DriverController;
 use App\Http\Controllers\Api\V1\Admin\DeparturePointController;
 use App\Http\Controllers\Api\V1\Admin\ServiceZoneController;
 use App\Http\Controllers\Api\V1\Admin\TransportDispatchController;
+use App\Http\Controllers\Api\V1\Admin\TransportPlanController;
+use App\Http\Controllers\Api\V1\Admin\VehicleController;
 use App\Http\Controllers\Api\V1\Admin\AdminPointsController;
 use App\Http\Controllers\Api\V1\Admin\AdsController;
 use App\Http\Controllers\Api\V1\Admin\AnnouncementController;
@@ -167,6 +169,26 @@ Route::prefix('admin')->group(function () {
             Route::get('/{service_zone}', 'show')->middleware('permission:service_zones.view');
             Route::match(['put', 'patch'], '/{service_zone}', 'update')->middleware('permission:service_zones.edit');
             Route::delete('/{service_zone}', 'destroy')->middleware('permission:service_zones.delete');
+        });
+
+        Route::prefix('vehicles')->controller(VehicleController::class)->group(function () {
+            Route::get('/', 'index')->middleware('permission:drivers.view');
+            Route::post('/', 'store')->middleware('permission:drivers.create');
+            Route::get('/{vehicle}', 'show')->middleware('permission:drivers.view');
+            Route::match(['put', 'patch'], '/{vehicle}', 'update')->middleware('permission:drivers.edit');
+            Route::delete('/{vehicle}', 'destroy')->middleware('permission:drivers.delete');
+        });
+
+        Route::prefix('transport-plan')->controller(TransportPlanController::class)->group(function () {
+            Route::get('/', 'show')->middleware('permission:transport_dispatch.view');
+            Route::post('/replan', 'replan')->middleware('permission:transport_dispatch.edit');
+            Route::get('/settings', 'settings')->middleware('permission:transport_dispatch.view');
+            Route::put('/settings', 'updateSettings')->middleware('permission:transport_dispatch.edit');
+            Route::get('/export/drivers', 'exportDrivers')->middleware('permission:transport_dispatch.view');
+            Route::get('/export/workers', 'exportWorkers')->middleware('permission:transport_dispatch.view');
+            Route::post('/manual/preview', 'previewManual')->middleware('permission:transport_dispatch.edit');
+            Route::post('/manual', 'storeManual')->middleware('permission:transport_dispatch.edit');
+            Route::delete('/manual', 'destroyManual')->middleware('permission:transport_dispatch.edit');
         });
 
         Route::prefix('transport-dispatch')->controller(TransportDispatchController::class)->group(function () {

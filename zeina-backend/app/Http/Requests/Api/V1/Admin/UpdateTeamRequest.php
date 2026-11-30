@@ -24,6 +24,7 @@ class UpdateTeamRequest extends CustomFormRequest
             'code' => ['sometimes', 'required', 'string', 'max:50', 'unique:teams,code,' . $teamId],
             'status' => ['sometimes', 'required', 'in:active,inactive'],
             'notes' => ['nullable', 'string'],
+            'departure_point_id' => ['nullable', 'integer', 'exists:departure_points,id'],
             'worker_ids' => ['sometimes', 'array', 'min:1'],
             'worker_ids.*' => ['exists:workers,id'],
             'service_ids' => ['nullable', 'array'],

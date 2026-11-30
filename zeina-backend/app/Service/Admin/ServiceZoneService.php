@@ -8,7 +8,7 @@ class ServiceZoneService
 {
     public function getPaginated(array $filters, int $perPage = 15)
     {
-        $query = ServiceZone::with('services:id,name_ar,name_en');
+        $query = ServiceZone::with(['services:id,name_ar,name_en', 'departurePoint:id,name']);
 
         if (!empty($filters['search'])) {
             $search = $filters['search'];
@@ -43,7 +43,7 @@ class ServiceZoneService
             'city' => $data['city'] ?? null,
             'polygon_coordinates' => $data['polygon_coordinates'],
             'status' => $data['status'],
-        ]);
+        ] + (array_key_exists('departure_point_id', $data) ? ['departure_point_id' => $data['departure_point_id']] : []));
 
         if (!empty($data['service_ids'])) {
             $zone->services()->sync($data['service_ids']);
@@ -60,7 +60,7 @@ class ServiceZoneService
             'city' => $data['city'] ?? null,
             'polygon_coordinates' => $data['polygon_coordinates'],
             'status' => $data['status'],
-        ]);
+        ] + (array_key_exists('departure_point_id', $data) ? ['departure_point_id' => $data['departure_point_id']] : []));
 
         if (isset($data['service_ids'])) {
             $zone->services()->sync($data['service_ids']);

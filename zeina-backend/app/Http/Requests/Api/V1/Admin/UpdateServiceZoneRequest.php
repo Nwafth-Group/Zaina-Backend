@@ -21,6 +21,7 @@ class UpdateServiceZoneRequest extends CustomFormRequest
             'polygon_coordinates.*.lat' => ['required', 'numeric'],
             'polygon_coordinates.*.lng' => ['required', 'numeric'],
             'status'                    => ['required', 'in:active,inactive'],
+            'departure_point_id'        => ['nullable', 'integer', 'exists:departure_points,id'],
             'service_ids'               => ['nullable', 'array'],
             'service_ids.*'             => ['exists:services,id'],
         ];

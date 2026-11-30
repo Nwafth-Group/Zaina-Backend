@@ -37,6 +37,7 @@ class UpdateWorkerRequest extends CustomFormRequest
             'services' => ['sometimes', 'nullable', 'array'],
             'services.*' => ['exists:services,id'],
             'work_days' => ['sometimes', 'nullable', 'array', 'min:1'],
+            'departure_point_id' => ['sometimes', 'nullable', 'integer', 'exists:departure_points,id'],
             'work_days.*' => ['string', 'in:saturday,sunday,monday,tuesday,wednesday,thursday,friday'],
             'image' => ['sometimes', 'nullable', 'image', 'mimes:jpeg,png,jpg,gif,svg', 'max:2048'],
         ];

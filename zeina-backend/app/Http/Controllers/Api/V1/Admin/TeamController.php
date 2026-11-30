@@ -114,6 +114,7 @@ class TeamController extends Controller
                 'code' => $data['code'],
                 'status' => $data['status'] ?? 'active',
                 'notes' => $data['notes'] ?? null,
+                'departure_point_id' => $data['departure_point_id'] ?? null,
             ]);
 
             // Assign workers to team
@@ -167,6 +168,7 @@ class TeamController extends Controller
                 'code' => $data['code'] ?? $team->code,
                 'status' => $data['status'] ?? $team->status,
                 'notes' => array_key_exists('notes', $data) ? $data['notes'] : $team->notes,
+                'departure_point_id' => array_key_exists('departure_point_id', $data) ? $data['departure_point_id'] : $team->departure_point_id,
             ]);
 
             // Sync workers if key is provided

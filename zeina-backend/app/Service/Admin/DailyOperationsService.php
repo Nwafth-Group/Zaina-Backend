@@ -349,7 +349,19 @@ class DailyOperationsService
             ->where('drivers.status', 'active')
             ->exists();
 
-        return $hasWorkerDriver;
+        if ($hasWorkerDriver) {
+            return true;
+        }
+
+        // 3. The automatic transport plan already carries this booking's workers on a vehicle with an active driver
+        return DB::table('transport_legs')
+            ->join('vehicles', 'transport_legs.vehicle_id', '=', 'vehicles.id')
+            ->join('drivers', 'vehicles.driver_id', '=', 'drivers.id')
+            ->where('transport_legs.to_booking_id', $booking->id)
+            ->where('transport_legs.status', 'planned')
+            ->when($resolvedDate, fn($q) => $q->whereDate('transport_legs.service_date', $resolvedDate))
+            ->where('drivers.status', 'active')
+            ->exists();
     }
 
     /**
@@ -687,7 +699,7 @@ class DailyOperationsService
 
     /**
      * US-A36: At-Risk & Delay Detection Engine.
-     * Evaluates whether a subsequent booking for the same worker or team violates the 60-min transition gap.
+     * Evaluates whether a subsequent booking for the same worker or team leaves too little time to travel between the two addresses.
      */
     public function evaluateRiskForSubsequentBookings(Booking $booking): ?Booking
     {
@@ -721,7 +733,9 @@ class DailyOperationsService
         $nextStartCarbon = Carbon::parse($nextBooking->booking_date . ' ' . $nextBooking->start_time);
 
         $availableGapMinutes = $endCarbon->diffInMinutes($nextStartCarbon, false);
-        $mandatoryGapMinutes = 60; // Document V.17 & V.18 mandate at least 60 minutes
+        // The gap the worker really needs: the drive between the two addresses plus boarding and early arrival
+        $mandatoryGapMinutes = app(\App\Service\Booking\BookingScheduleConflictService::class)
+            ->requiredGapMinutes($booking->address, $nextBooking->address);
 
         if ($availableGapMinutes < $mandatoryGapMinutes) {
             $isOverlap = $availableGapMinutes < 0;
@@ -731,11 +745,11 @@ class DailyOperationsService
             $resourceNameEn = $booking->team ? ("Team " . $booking->team->name) : "Assigned Worker";
 
             if ($isOverlap) {
-                $reasonAr = "تأخر انتهاء الحجز السابق #{$booking->booking_ref} للـ ({$resourceName}) حتى الساعة {$currentEndTime}، وتجاوز موعد بدء هذا الحجز ({$nextBooking->start_time}). الفاصل المطلوب 60 دقيقة غير متوفر بالكامل.";
-                $reasonEn = "Previous booking #{$booking->booking_ref} for {$resourceNameEn} ended late at {$currentEndTime} and overlapped with this booking ({$nextBooking->start_time}). Mandatory 60-min transition gap is missing.";
+                $reasonAr = "تأخر انتهاء الحجز السابق #{$booking->booking_ref} للـ ({$resourceName}) حتى الساعة {$currentEndTime}، وتجاوز موعد بدء هذا الحجز ({$nextBooking->start_time}). وقت الانتقال المطلوب ({$mandatoryGapMinutes} دقيقة) غير متوفر.";
+                $reasonEn = "Previous booking #{$booking->booking_ref} for {$resourceNameEn} ended late at {$currentEndTime} and overlapped with this booking ({$nextBooking->start_time}). The {$mandatoryGapMinutes}-min travel gap is missing.";
             } else {
-                $reasonAr = "تأخر انتهاء الحجز السابق #{$booking->booking_ref} للـ ({$resourceName}) حتى الساعة {$currentEndTime}. الفاصل المتاح هو {$availableGapMinutes} دقيقة فقط وهو أقل من الـ 60 دقيقة الإلزامية (نقص بمقدار {$missingMins} دقيقة).";
-                $reasonEn = "Previous booking #{$booking->booking_ref} for {$resourceNameEn} ended at {$currentEndTime}. Available transition gap is only {$availableGapMinutes} min, which is less than the mandatory 60 min (deficit of {$missingMins} min).";
+                $reasonAr = "تأخر انتهاء الحجز السابق #{$booking->booking_ref} للـ ({$resourceName}) حتى الساعة {$currentEndTime}. الفاصل المتاح هو {$availableGapMinutes} دقيقة فقط وهو أقل من وقت الانتقال المطلوب ({$mandatoryGapMinutes} دقيقة) (نقص بمقدار {$missingMins} دقيقة).";
+                $reasonEn = "Previous booking #{$booking->booking_ref} for {$resourceNameEn} ended at {$currentEndTime}. Available transition gap is only {$availableGapMinutes} min, which is less than the {$mandatoryGapMinutes} min needed to travel (deficit of {$missingMins} min).";
             }
 
             $nextBooking->update([
@@ -751,7 +765,7 @@ class DailyOperationsService
                 'created_by' => auth()->id() ?? 1,
             ]);
         } else {
-            // Gap is >= 60 minutes: if it was at-risk because of this booking, clear it
+            // Gap is enough to travel: if it was at-risk because of this booking, clear it
             if ($nextBooking->is_at_risk && str_contains($nextBooking->at_risk_reason ?? '', $booking->booking_ref)) {
                 $nextBooking->update([
                     'is_at_risk' => false,
@@ -1105,6 +1119,8 @@ class DailyOperationsService
 
         $items = [];
         $prevEnd = null;
+        $prevAddress = null;
+        $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
 
         foreach ($sortedBookings as $b) {
             $visit = $b->visits ? $b->visits->first(fn($v) => Carbon::parse($v->visit_date)->toDateString() === $date) : null;
@@ -1119,7 +1135,8 @@ class DailyOperationsService
                     'start_time' => $prevEnd,
                     'end_time' => $pStart,
                     'gap_minutes' => $gap,
-                    'is_valid' => $gap >= 60,
+                    'required_minutes' => $requiredGap = $conflictService->requiredGapMinutes($prevAddress, $b->address),
+                    'is_valid' => $gap >= $requiredGap,
                 ];
             }
 
@@ -1161,6 +1178,7 @@ class DailyOperationsService
             ];
 
             $prevEnd = $actEnd ?: $pEnd;
+            $prevAddress = $b->address;
         }
 
         return [

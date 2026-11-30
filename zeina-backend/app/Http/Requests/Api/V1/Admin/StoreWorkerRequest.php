@@ -33,6 +33,7 @@ class StoreWorkerRequest extends CustomFormRequest
             'services' => ['nullable', 'array'],
             'services.*' => ['exists:services,id'],
             'work_days' => ['nullable', 'array', 'min:1'],
+            'departure_point_id' => ['nullable', 'integer', 'exists:departure_points,id'],
             'work_days.*' => ['string', 'in:saturday,sunday,monday,tuesday,wednesday,thursday,friday'],
             'image' => ['nullable', 'image', 'mimes:jpeg,png,jpg,gif,svg', 'max:2048'],
         ];

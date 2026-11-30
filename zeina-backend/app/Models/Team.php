@@ -15,7 +15,16 @@ class Team extends Model
         'code',
         'status',
         'notes',
+        'departure_point_id',
     ];
+
+    /**
+     * The gathering point the whole team boards at.
+     */
+    public function departurePoint()
+    {
+        return $this->belongsTo(DeparturePoint::class);
+    }
 
     public function workers()
     {

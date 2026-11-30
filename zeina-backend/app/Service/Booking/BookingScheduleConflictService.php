@@ -4,18 +4,52 @@ namespace App\Service\Booking;
 
 use App\Models\Booking;
 use App\Models\BookingAssignment;
+use App\Models\CustomerAddress;
 use App\Models\Service;
 use App\Models\Team;
 use App\Models\Worker;
+use App\Service\Transport\TravelTimeEstimator;
 use Carbon\Carbon;
 
 class BookingScheduleConflictService
 {
-    public const BUFFER_MINUTES = 60;
+    public function __construct(private TravelTimeEstimator $travel) {}
 
     /**
-     * Check if a worker has any schedule conflict (direct overlap or 60-minute transition buffer)
-     * for a given date and time window.
+     * Minutes a worker needs between the end of one booking and the start of the next:
+     * the drive between the two addresses plus the time to board and to arrive early.
+     * Nothing is needed when both bookings are at the same address.
+     */
+    public function requiredGapMinutes(?CustomerAddress $from, ?CustomerAddress $to): int
+    {
+        if (! $from || ! $to
+            || $from->latitude === null || $from->longitude === null
+            || $to->latitude === null || $to->longitude === null) {
+            return (int) config('transport.unknown_location_gap_minutes', 60);
+        }
+
+        if ($from->id === $to->id) {
+            return 0;
+        }
+
+        $drive = $this->travel->minutesBetween(
+            (float) $from->latitude,
+            (float) $from->longitude,
+            (float) $to->latitude,
+            (float) $to->longitude,
+        );
+        if ($drive === 0) {
+            return 0;
+        }
+
+        return $drive
+            + (int) config('transport.stop_service_minutes', 3)
+            + (int) config('transport.arrival_buffer_minutes', 10);
+    }
+
+    /**
+     * Check if a worker has any schedule conflict (direct overlap, or not enough time
+     * to travel from or to a neighbouring booking) for a given date and time window.
      *
      * @return string|null Localized error message if conflict exists, null if available.
      */
@@ -25,7 +59,8 @@ class BookingScheduleConflictService
         string $startTime,
         string $endTime,
         ?int $excludeBookingId = null,
-        bool $enforceBuffer = true
+        bool $enforceBuffer = true,
+        ?int $addressId = null
     ): ?string {
         if ($worker->status !== 'active') {
             return __('validation.booking_conflict.worker_inactive', ['name' => $worker->name]);
@@ -38,61 +73,20 @@ class BookingScheduleConflictService
                 : "Worker \"{$worker->name}\" is on weekly vacation on the booking date.";
         }
 
-        $newStart = Carbon::parse("{$date} {$startTime}");
-        $newEnd = Carbon::parse("{$date} {$endTime}");
+        $conflicts = $this->conflictsByWorker([$worker->id], $date, $startTime, $endTime, $excludeBookingId, $enforceBuffer, $addressId);
 
-        // Direct overlap window: [newStart, newEnd]
-        // Buffer-expanded window: [newStart - 60m, newEnd + 60m]
-        $bufferStart = $enforceBuffer ? (clone $newStart)->subMinutes(self::BUFFER_MINUTES) : $newStart;
-        $bufferEnd = $enforceBuffer ? (clone $newEnd)->addMinutes(self::BUFFER_MINUTES) : $newEnd;
-
-        // Fetch all active assignments for this worker on this date
-        $assignments = BookingAssignment::where('worker_id', $worker->id)
-            ->where('status', 'active')
-            ->whereHas('booking', function ($q) use ($date, $excludeBookingId) {
-                $q->where('booking_date', $date)
-                    ->whereIn('status', ['Upcoming', 'inService']);
-                if ($excludeBookingId) {
-                    $q->where('id', '!=', $excludeBookingId);
-                }
-            })
-            ->with('booking')
-            ->get();
-
-        foreach ($assignments as $assignment) {
-            $b = $assignment->booking;
-            if (!$b) {
-                continue;
-            }
-
-            $existingStart = Carbon::parse("{$b->booking_date} {$b->start_time}");
-            $existingEnd = Carbon::parse("{$b->booking_date} {$b->end_time}");
-
-            // 1. Direct overlap check: existingStart < newEnd && existingEnd > newStart
-            if ($existingStart->lt($newEnd) && $existingEnd->gt($newStart)) {
-                return __('validation.booking_conflict.direct_overlap', ['name' => $worker->name]);
-            }
-
-            // 2. 60-minute bidirectional transition gap check
-            if ($enforceBuffer) {
-                // If existing booking is before new booking: newStart - existingEnd must be >= 60 min
-                if ($existingEnd->lte($newStart) && $existingEnd->gt($bufferStart)) {
-                    return __('validation.booking_conflict.transition_gap_60min', ['name' => $worker->name]);
-                }
-
-                // If existing booking is after new booking: existingStart - newEnd must be >= 60 min
-                if ($existingStart->gte($newEnd) && $existingStart->lt($bufferEnd)) {
-                    return __('validation.booking_conflict.transition_gap_60min', ['name' => $worker->name]);
-                }
-            }
+        if (! isset($conflicts[$worker->id])) {
+            return null;
         }
 
-        return null;
+        return $conflicts[$worker->id] === 'overlap'
+            ? __('validation.booking_conflict.direct_overlap', ['name' => $worker->name])
+            : __('validation.booking_conflict.transition_gap_60min', ['name' => $worker->name]);
     }
 
     /**
      * Get busy worker IDs from a list of candidates for a specific slot.
-     * Enforces direct overlap and 60-minute bidirectional transition buffer.
+     * Enforces direct overlap and the travel time to and from neighbouring bookings.
      *
      * @param int[] $workerIds
      * @return int[]
@@ -103,48 +97,16 @@ class BookingScheduleConflictService
         string $startTime,
         string $endTime,
         ?int $excludeBookingId = null,
-        bool $enforceBuffer = true
+        bool $enforceBuffer = true,
+        ?int $addressId = null
     ): array {
         if (empty($workerIds)) {
             return [];
         }
 
-        $newStart = Carbon::parse("{$date} {$startTime}");
-        $newEnd = Carbon::parse("{$date} {$endTime}");
-
-        $bufferStart = $enforceBuffer ? (clone $newStart)->subMinutes(self::BUFFER_MINUTES) : $newStart;
-        $bufferEnd = $enforceBuffer ? (clone $newEnd)->addMinutes(self::BUFFER_MINUTES) : $newEnd;
-
-        $query = BookingAssignment::whereIn('worker_id', $workerIds)
-            ->where('status', 'active')
-            ->whereHas('booking', function ($q) use ($date, $excludeBookingId, $newStart, $newEnd, $bufferStart, $bufferEnd, $enforceBuffer) {
-                $q->where('booking_date', $date)
-                    ->whereIn('status', ['Upcoming', 'inService'])
-                    ->where(function ($timeQ) use ($newStart, $newEnd, $bufferStart, $bufferEnd, $enforceBuffer) {
-                        // Direct overlap
-                        $timeQ->where(function ($overlap) use ($newStart, $newEnd) {
-                            $overlap->where('start_time', '<', $newEnd->format('H:i:s'))
-                                    ->where('end_time', '>', $newStart->format('H:i:s'));
-                        });
-
-                        // 60-minute transition buffer
-                        if ($enforceBuffer) {
-                            $timeQ->orWhere(function ($bufferBefore) use ($newStart, $bufferStart) {
-                                $bufferBefore->where('end_time', '<=', $newStart->format('H:i:s'))
-                                             ->where('end_time', '>', $bufferStart->format('H:i:s'));
-                            })->orWhere(function ($bufferAfter) use ($newEnd, $bufferEnd) {
-                                $bufferAfter->where('start_time', '>=', $newEnd->format('H:i:s'))
-                                            ->where('start_time', '<', $bufferEnd->format('H:i:s'));
-                            });
-                        }
-                    });
-
-                if ($excludeBookingId) {
-                    $q->where('id', '!=', $excludeBookingId);
-                }
-            });
-
-        $busyWorkerIds = $query->pluck('worker_id')->unique()->values()->toArray();
+        $busyWorkerIds = array_keys(
+            $this->conflictsByWorker($workerIds, $date, $startTime, $endTime, $excludeBookingId, $enforceBuffer, $addressId)
+        );
 
         // Check if any candidate worker has a weekly vacation / day off on this date
         $vacationWorkerIds = Worker::whereIn('id', $workerIds)
@@ -157,15 +119,97 @@ class BookingScheduleConflictService
     }
 
     /**
+     * Workers that cannot take the slot, with the reason: 'overlap' or 'gap'.
+     *
+     * @param  int[]  $workerIds
+     * @return array<int, string>
+     */
+    private function conflictsByWorker(
+        array $workerIds,
+        string $date,
+        string $startTime,
+        string $endTime,
+        ?int $excludeBookingId,
+        bool $enforceBuffer,
+        ?int $addressId
+    ): array {
+        $newStart = Carbon::parse("{$date} {$startTime}");
+        $newEnd = Carbon::parse("{$date} {$endTime}");
+        $newAddress = $this->resolveAddress($addressId, $excludeBookingId);
+
+        $assignments = BookingAssignment::whereIn('worker_id', $workerIds)
+            ->where('status', 'active')
+            ->whereHas('booking', function ($q) use ($date, $excludeBookingId) {
+                $q->where('booking_date', $date)
+                    ->whereIn('status', ['Upcoming', 'inService']);
+                if ($excludeBookingId) {
+                    $q->where('id', '!=', $excludeBookingId);
+                }
+            })
+            ->with('booking.address')
+            ->get();
+
+        $conflicts = [];
+        foreach ($assignments as $assignment) {
+            $b = $assignment->booking;
+            if (!$b || ($conflicts[$assignment->worker_id] ?? null) === 'overlap') {
+                continue;
+            }
+
+            $existingStart = Carbon::parse("{$date} {$b->start_time}");
+            $existingEnd = Carbon::parse("{$date} {$b->end_time}");
+
+            // 1. Direct overlap: existingStart < newEnd && existingEnd > newStart
+            if ($existingStart->lt($newEnd) && $existingEnd->gt($newStart)) {
+                $conflicts[$assignment->worker_id] = 'overlap';
+
+                continue;
+            }
+
+            if (! $enforceBuffer) {
+                continue;
+            }
+
+            // 2. Enough time to travel between the two addresses, in the direction the worker moves
+            if ($existingEnd->lte($newStart)) {
+                $gap = $existingEnd->diffInMinutes($newStart);
+                $needed = $this->requiredGapMinutes($b->address, $newAddress);
+            } else {
+                $gap = $newEnd->diffInMinutes($existingStart);
+                $needed = $this->requiredGapMinutes($newAddress, $b->address);
+            }
+
+            if ($gap < $needed) {
+                $conflicts[$assignment->worker_id] = 'gap';
+            }
+        }
+
+        return $conflicts;
+    }
+
+    /**
+     * The address of the slot being checked: given directly, or taken from the booking being edited.
+     */
+    private function resolveAddress(?int $addressId, ?int $bookingId): ?CustomerAddress
+    {
+        if ($addressId) {
+            return CustomerAddress::find($addressId);
+        }
+
+        return $bookingId ? Booking::with('address')->find($bookingId)?->address : null;
+    }
+
+    /**
      * Check if a specific team is fully available for a slot.
-     * All workers of the team must pass the individual conflict and 60-minute buffer checks.
+     * All workers of the team must pass the individual conflict and travel-time checks.
      */
     public function isTeamAvailable(
         Team $team,
         string $date,
         string $startTime,
         string $endTime,
-        ?int $excludeBookingId = null
+        ?int $excludeBookingId = null,
+        ?int $addressId = null
     ): bool {
         if ($team->status !== 'active') {
             return false;
@@ -177,7 +221,7 @@ class BookingScheduleConflictService
         }
 
         $workerIds = $workers->pluck('id')->toArray();
-        $busyIds = $this->getBusyWorkerIdsForSlot($workerIds, $date, $startTime, $endTime, $excludeBookingId, true);
+        $busyIds = $this->getBusyWorkerIdsForSlot($workerIds, $date, $startTime, $endTime, $excludeBookingId, true, $addressId);
 
         return empty($busyIds);
     }

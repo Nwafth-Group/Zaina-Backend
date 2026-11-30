@@ -326,6 +326,17 @@ return [
     'transport_dispatch_updated_successfully' => 'تم تحديث بيانات النقل وتحديد الانطلاق بنجاح',
     'transport_worker_assigned_successfully' => 'تم تعيين العاملة للسائق بنجاح',
     'transport_worker_unassigned_successfully' => 'تم فك ارتباط العاملة بنجاح',
+    'transport_plan_rebuilt_successfully' => 'تمت إعادة بناء خطة النقل بنجاح',
+    'transport_settings_saved' => 'تم حفظ إعدادات النقل',
+    'transport_manual_saved' => 'تم حفظ التعديل اليدوي وتحديث الخطة',
+    'transport_manual_removed' => 'أُعيد المشوار إلى التخطيط الآلي',
+    'transport_manual_does_not_fit' => 'لا يمكن وضع العامل على هذه الحافلة ضمن المهلة المحددة.',
+    'transport_manual_others_lose_transport' => 'رُفض التعديل لأنه يُبقي عاملين آخرين بلا حافلة.',
+    'transport_manual_leg_not_found' => 'هذا المشوار لم يعد موجوداً. حدّث الصفحة.',
+    'no_transport_available' => 'لا تتوفر وسيلة نقل لهذا الموعد. يرجى اختيار وقت آخر.',
+    'vehicle_saved_successfully' => 'تم حفظ بيانات المركبة بنجاح',
+    'vehicle_updated_successfully' => 'تم تحديث بيانات المركبة بنجاح',
+    'vehicle_deleted_successfully' => 'تم حذف المركبة بنجاح',
 
     // User & KYC Verification
     'user_approved_success' => 'تم قبول وتوثيق حساب العميل بنجاح',

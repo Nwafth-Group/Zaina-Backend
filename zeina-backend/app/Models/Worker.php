@@ -23,6 +23,7 @@ class Worker extends Model
         'gender',
         'team_id',
         'work_days',
+        'departure_point_id',
     ];
 
     /**
@@ -34,6 +35,14 @@ class Worker extends Model
             'avg_rating' => 'float',
             'work_days' => 'array',
         ];
+    }
+
+    /**
+     * The gathering point where this worker boards the bus and is brought back to.
+     */
+    public function departurePoint()
+    {
+        return $this->belongsTo(DeparturePoint::class);
     }
 
     public function getEffectiveWorkDays(): array

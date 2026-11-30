@@ -163,6 +163,11 @@ class CustomerBookingService
             }
         }
 
+        // Enforce how long before the start a customer may still book
+        if ($leadTimeMessage = app(\App\Service\Booking\BookingLeadTimeRule::class)->violation($service, $dates, $startTime)) {
+            throw ValidationException::withMessages(['start_time' => $leadTimeMessage]);
+        }
+
         // 3. Compute duration and start/end datetimes
         $times = $this->calculateBookingTimes($service, $dates[0], $startTime, $data['duration'] ?? null);
 
@@ -179,7 +184,7 @@ class CustomerBookingService
         }
 
         // 5. Query busy workers across ALL dates (combines database overlaps & temporary cache locks)
-        $busyWorkerIds = $this->getBusyWorkerIdsForDates($service, $dates, $times['start_str'], $times['end_str']);
+        $busyWorkerIds = $this->getBusyWorkerIdsForDates($service, $dates, $times['start_str'], $times['end_str'], $data['address_id'] ?? null);
 
         // 6. Get active, non-busy workers (Enforce gender matching service rules & booking request)
         $gender = $data['worker_gender'] ?? null;
@@ -209,7 +214,7 @@ class CustomerBookingService
             foreach ($teams as $team) {
                 $teamAvailableAllDates = true;
                 foreach ($dates as $date) {
-                    if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'])) {
+                    if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'], null, $data['address_id'] ?? null)) {
                         $teamAvailableAllDates = false;
                         break;
                     }
@@ -232,6 +237,13 @@ class CustomerBookingService
             $allocatedWorkers = $selectedTeam->workers;
         } else {
             $allocatedWorkers = $this->allocateWorkers($availableWorkers, (int) $data['workers_count'], $data['preferred_worker_ids'] ?? []);
+        }
+
+        // A time no bus can serve is not offered to the customer
+        if (! $this->transportIsAvailable($service, $dates, $times, $data['address_id'] ?? null, $allocatedWorkers->pluck('id')->all(), $isTeamService)) {
+            throw ValidationException::withMessages([
+                'start_time' => __('messages.no_transport_available'),
+            ]);
         }
 
         // 8. Calculate subtotal, discount, VAT, and total
@@ -393,6 +405,11 @@ class CustomerBookingService
             }
         }
 
+        // Enforce how long before the start a customer may still book
+        if ($leadTimeMessage = app(\App\Service\Booking\BookingLeadTimeRule::class)->violation($service, $dates, $startTime)) {
+            throw ValidationException::withMessages(['start_time' => $leadTimeMessage]);
+        }
+
         // 3. Compute times
         $times = $this->calculateBookingTimes($service, $dates[0], $startTime, $data['duration'] ?? null);
 
@@ -453,7 +470,7 @@ class CustomerBookingService
                 $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
                 $worker = \App\Models\Worker::find($workerId);
                 foreach ($dates as $date) {
-                    $conflictErr = $conflictService->checkWorkerConflict($worker, $date, $times['start_str'], $times['end_str'], null, true);
+                    $conflictErr = $conflictService->checkWorkerConflict($worker, $date, $times['start_str'], $times['end_str'], null, true, $data['address_id'] ?? null);
                     if ($conflictErr) {
                         throw new \Exception($conflictErr, 422);
                     }
@@ -524,7 +541,7 @@ class CustomerBookingService
                     foreach ($teams as $team) {
                         $teamAvailableAllDates = true;
                         foreach ($dates as $date) {
-                            if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'])) {
+                            if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'], null, $data['address_id'] ?? null)) {
                                 $teamAvailableAllDates = false;
                                 break;
                             }
@@ -586,6 +603,10 @@ class CustomerBookingService
                     'number_of_persons' => $numberOfPersons,
                     'persons_distribution' => $this->calculatePedicurePersonsDistribution($numberOfPersons, count($workerIds)),
                 ];
+            }
+
+            if (! $this->transportIsAvailable($service, $dates, $times, $data['address_id'] ?? null, $workerIds, (bool) $isTeamService)) {
+                throw new \Exception(__('messages.no_transport_available'), 422);
             }
 
             // Create Booking (using first date as parent reference)
@@ -738,6 +759,41 @@ class CustomerBookingService
         ];
     }
 
+    /**
+     * Customers can only book a time when the buses can take the workers there and back.
+     * A failure of the check itself never blocks a booking.
+     *
+     * @param  array<int, string>  $dates
+     * @param  array<string, mixed>  $times
+     * @param  array<int, int>  $workerIds
+     */
+    private function transportIsAvailable(Service $service, array $dates, array $times, ?int $addressId, array $workerIds, bool $isTeam): bool
+    {
+        if (! config('transport.require_transport_for_booking', true) || empty($workerIds) || ! $addressId) {
+            return true;
+        }
+
+        try {
+            $address = CustomerAddress::find($addressId);
+            if (! $address) {
+                return true;
+            }
+
+            $workers = \App\Models\Worker::with('departurePoint')->whereIn('id', $workerIds)->get();
+            $transport = app(\App\Service\Transport\TransportPlanService::class);
+
+            foreach ($dates as $date) {
+                if (! $transport->canTransport($date, $times['start_str'], $times['end_str'], $address, $workers, $service, $isTeam)) {
+                    return false;
+                }
+            }
+        } catch (\Throwable $exception) {
+            report($exception);
+        }
+
+        return true;
+    }
+
     private function validateShiftBoundaries(Service $service, string $date, string $startStr, string $endStr): void
     {
         $dayName = strtolower(Carbon::parse($date)->format('l'));
@@ -758,11 +814,11 @@ class CustomerBookingService
     /**
      * Query busy workers across all dates combining active DB assignments & temporary lock holds.
      */
-    private function getBusyWorkerIdsForDates(Service $service, array $dates, string $startStr, string $endStr): array
+    private function getBusyWorkerIdsForDates(Service $service, array $dates, string $startStr, string $endStr, ?int $addressId = null): array
     {
         $allBusyIds = [];
         foreach ($dates as $date) {
-            $busyIds = $this->getBusyWorkerIds($service, $date, $startStr, $endStr);
+            $busyIds = $this->getBusyWorkerIds($service, $date, $startStr, $endStr, $addressId);
             $allBusyIds = array_merge($allBusyIds, $busyIds);
         }
 
@@ -772,11 +828,11 @@ class CustomerBookingService
     /**
      * Query busy workers for a specific date.
      */
-    private function getBusyWorkerIds(Service $service, string $bookingDate, string $startStr, string $endStr): array
+    private function getBusyWorkerIds(Service $service, string $bookingDate, string $startStr, string $endStr, ?int $addressId = null): array
     {
         $allWorkerIds = $service->workers()->where('status', 'active')->pluck('workers.id')->toArray();
         $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
-        $dbBusyIds = $conflictService->getBusyWorkerIdsForSlot($allWorkerIds, $bookingDate, $startStr, $endStr, null, true);
+        $dbBusyIds = $conflictService->getBusyWorkerIdsForSlot($allWorkerIds, $bookingDate, $startStr, $endStr, null, true, $addressId);
 
         $cacheBusyIds = [];
         $currentUserId = auth()->id();

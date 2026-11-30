@@ -16,6 +16,11 @@ class ServiceZoneResource extends JsonResource
             'city' => $this->city,
             'polygon_coordinates' => $this->polygon_coordinates,
             'status' => $this->status,
+            'departure_point_id' => $this->departure_point_id,
+            'departure_point' => $this->departurePoint ? [
+                'id' => $this->departurePoint->id,
+                'name' => $this->departurePoint->name,
+            ] : null,
             'services' => $this->whenLoaded('services', function () {
                 return $this->services->map(function ($service) {
                     return [

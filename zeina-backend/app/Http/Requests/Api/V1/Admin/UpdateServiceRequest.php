@@ -146,6 +146,7 @@ class UpdateServiceRequest extends CustomFormRequest
             'end_time' => 'sometimes|nullable|date_format:H:i|after:start_time',
             'default_duration' => 'sometimes|required|integer|min:1|max:1440',
             'has_duration_range' => 'sometimes|nullable|boolean',
+            'flexible_arrival' => 'sometimes|boolean',
             'min_duration' => 'sometimes|nullable|integer|min:1|max:1440',
             'max_duration' => 'sometimes|nullable|integer|min:1|max:1440|gte:min_duration',
             'min_workers' => [

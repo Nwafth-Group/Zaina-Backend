@@ -593,7 +593,7 @@ return [
     ],
     'booking_conflict' => [
         'direct_overlap' => 'Worker (:name) has a direct schedule overlap during this booking slot.',
-        'transition_gap_60min' => 'Schedule conflict: A minimum 60-minute transition gap is required before and after bookings for worker (:name).',
+        'transition_gap_60min' => 'Schedule conflict: not enough time for worker (:name) to travel between this booking and another one.',
         'worker_inactive' => 'Worker (:name) is not active.',
         'worker_ineligible' => 'Worker (:name) is not eligible for this service.',
         'male_required' => 'Worker (:name) must be male for this service.',
