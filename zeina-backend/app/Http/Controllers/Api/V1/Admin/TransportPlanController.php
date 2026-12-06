@@ -31,6 +31,7 @@ class TransportPlanController extends Controller
 
         $plan = $this->planReader->forDate($date);
         if (! $plan['is_planned']) {
+            @set_time_limit(180);
             $this->planService->planDate($date);
             $plan = $this->planReader->forDate($date);
         }
@@ -46,6 +47,7 @@ class TransportPlanController extends Controller
         $request->validate(['service_date' => 'required|date']);
         $date = Carbon::parse($request->input('service_date'))->toDateString();
 
+        @set_time_limit(180);
         $this->planService->planDate($date);
 
         return $this->successResponse(
