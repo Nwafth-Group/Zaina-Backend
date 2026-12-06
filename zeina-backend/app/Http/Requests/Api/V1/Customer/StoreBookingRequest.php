@@ -77,7 +77,9 @@ class StoreBookingRequest extends CustomFormRequest
                 }
             } else {
                 if (! $this->filled('duration')) {
-                    $mergeData['duration'] = (int) ($service->min_duration ?: ($service->default_duration ?? 4));
+                    $mergeData['duration'] = $service->has_duration_range
+                        ? (int) ($service->min_duration ?: ($service->default_duration ?? 4))
+                        : (int) ($service->default_duration ?? 4);
                 }
 
                 if ($service->service_code === 'DOMESTIC_HELPER_HOURLY' || $service->service_code === 'BABYSITTER_HOURLY' || (count($genderOptions) === 1 && $genderOptions[0] === 'Female')) {

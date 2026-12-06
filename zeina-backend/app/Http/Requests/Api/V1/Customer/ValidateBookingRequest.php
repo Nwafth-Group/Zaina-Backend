@@ -80,7 +80,9 @@ class ValidateBookingRequest extends CustomFormRequest
                 }
             } else {
                 if (! $this->filled('duration')) {
-                    $mergeData['duration'] = (int) ($service->min_duration ?: ($service->default_duration ?? 4));
+                    $mergeData['duration'] = $service->has_duration_range
+                        ? (int) ($service->min_duration ?: ($service->default_duration ?? 4))
+                        : (int) ($service->default_duration ?? 4);
                 }
 
                 if (! $this->filled('workers_count')) {
