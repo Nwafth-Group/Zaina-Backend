@@ -472,7 +472,7 @@ class CustomerBookingService
                 foreach ($dates as $date) {
                     $conflictErr = $conflictService->checkWorkerConflict($worker, $date, $times['start_str'], $times['end_str'], null, true, $data['address_id'] ?? null);
                     if ($conflictErr) {
-                        throw new \Exception($conflictErr, 422);
+                        throw new \Exception(__('messages.no_workers_available'), 422);
                     }
                 }
             }
