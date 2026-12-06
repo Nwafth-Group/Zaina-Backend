@@ -57,7 +57,7 @@ Route::prefix('admin')->group(function () {
 
         Route::controller(CompanyInfoController::class)->prefix('company-info')->group(function () {
             Route::get('/', 'show');
-            Route::post('/', 'update');
+            Route::post('/', 'update')->middleware('permission:company_info.edit');
         });
 
         Route::controller(ProfileController::class)->group(function () {

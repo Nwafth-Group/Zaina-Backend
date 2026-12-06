@@ -63,6 +63,9 @@ class RolesAndUsersSeeder extends Seeder
             
             // Reports / Tickets
             'reports.view', 'reports.edit',
+
+            // Company Info & Settings
+            'company_info.view', 'company_info.edit',
         ];
 
         foreach ($permissions as $permission) {
