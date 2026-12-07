@@ -442,8 +442,8 @@ class CustomerBookingService
             }
         }
 
-        // 5. Ensure allocated workers are active and not double-booked (overlap check) across all dates (if workers are provided)
-        if (!empty($workerIds)) {
+        // 5. Ensure allocated workers are active and not double-booked (overlap check) across all dates (for individual-worker services)
+        if (! $isTeamService && ! empty($workerIds)) {
             foreach ($workerIds as $workerId) {
                 $workerQuery = $service->workers()
                     ->where('workers.id', $workerId)
