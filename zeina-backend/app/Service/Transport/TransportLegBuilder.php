@@ -487,7 +487,7 @@ class TransportLegBuilder
 
     private function maxRide(int $directMinutes): int
     {
-        return max((int) config('transport.max_ride_minutes', 75), $directMinutes * 2 + 10);
+        return (int) config('transport.max_ride_minutes', 75);
     }
 
     private function toMinutes(?string $time): ?int

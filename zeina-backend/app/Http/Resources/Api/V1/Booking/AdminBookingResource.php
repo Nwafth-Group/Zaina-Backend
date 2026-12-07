@@ -32,6 +32,17 @@ class AdminBookingResource extends JsonResource
                 ? ($lang === 'ar' ? $this->service->name_ar : $this->service->name_en)
                 : null,
             'booking_date' => $this->booking_date ? Carbon::parse($this->booking_date)->format('d M, Y') : null,
+            'raw_booking_date' => $this->booking_date ? Carbon::parse($this->booking_date)->toDateString() : null,
+            'raw_start_time' => $this->start_time ? substr($this->start_time, 0, 5) : null,
+            'duration_minutes' => $this->duration_minutes ? (int) $this->duration_minutes : null,
+            'visit_schedule' => $this->relationLoaded('visits') && $this->visits ? $this->visits->map(fn ($v) => [
+                'id' => $v->id,
+                'visit_number' => $v->visit_number,
+                'visit_date' => $v->visit_date ? Carbon::parse($v->visit_date)->toDateString() : null,
+                'start_time' => $v->start_time ? substr($v->start_time, 0, 5) : null,
+                'end_time' => $v->end_time ? substr($v->end_time, 0, 5) : null,
+                'status' => $v->status,
+            ])->values()->all() : [],
             'time_slot' => ($this->start_time && $this->end_time)
                 ? Carbon::parse($this->start_time)->format('h:i A') . ' - ' . Carbon::parse($this->end_time)->format('h:i A')
                 : null,

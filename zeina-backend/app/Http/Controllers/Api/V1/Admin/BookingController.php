@@ -79,7 +79,7 @@ class BookingController extends Controller
         ];
 
         $query = app(Pipeline::class)
-            ->send(Booking::query()->with(['customer', 'service', 'workers', 'team']))
+            ->send(Booking::query()->with(['customer', 'service', 'workers', 'team', 'visits']))
             ->through([
                 SearchFilter::class,
                 StatusFilter::class,
