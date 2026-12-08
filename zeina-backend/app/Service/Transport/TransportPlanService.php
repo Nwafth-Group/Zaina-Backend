@@ -887,16 +887,19 @@ class TransportPlanService
             $minutes = $this->planner->travelMinutes($from, $stop['location']);
 
             if ($stop['location'] === $depot) {
-                if ($current !== null) {
-                    $close($current, $leftAt + $minutes, $minutes, $stop['dropoffs']);
-                    $current = null;
-                }
-                if ($stop['pickups'] !== []) {
-                    $current = ['drive' => 0, 'stops' => [$depotStop($stop['departure'], $stop['load_after'], $stop['pickups'])]];
-                }
-                $previous = $stop;
+                $busEmptyAfterDropoffs = ($stop['load_before'] - count($stop['dropoffs'])) === 0;
+                if ($busEmptyAfterDropoffs) {
+                    if ($current !== null) {
+                        $close($current, $leftAt + $minutes, $minutes, $stop['dropoffs']);
+                        $current = null;
+                    }
+                    if ($stop['pickups'] !== []) {
+                        $current = ['drive' => 0, 'stops' => [$depotStop($stop['departure'], $stop['load_after'], $stop['pickups'])]];
+                    }
+                    $previous = $stop;
 
-                continue;
+                    continue;
+                }
             }
 
             $toDepot = $this->planner->travelMinutes($from, $depot);
