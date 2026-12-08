@@ -632,6 +632,11 @@ class TransportPlanService
             return false;
         }
 
+        $rideMinutes = $this->toMinutes($previous->planned_dropoff_time) - $this->toMinutes($previous->planned_pickup_time);
+        if ($freezeUntil === self::KEEP_EVERYTHING && ($leg['manual_mode'] ?? null) === null && $rideMinutes > $leg['max_ride']) {
+            return false;
+        }
+
         $sameRequest = $previous->origin_key === $leg['origin']
             && $previous->destination_key === $leg['destination']
             && $this->toMinutes($previous->pickup_latest) === $this->clamp($leg['pickup_latest'])
