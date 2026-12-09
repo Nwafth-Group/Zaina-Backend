@@ -21,6 +21,9 @@ class RoutePlanner
 
     private const RIDE_WEIGHT = 0.05;
 
+    /** A bus should not sit parked outside a customer address long before dropoff opens. */
+    private const MAX_CUSTOMER_DROPOFF_WAIT = 20;
+
     /** Requests whose pickups open within the same half hour leave "at the same time". */
     private const WAVE_MINUTES = 30;
 
@@ -570,6 +573,18 @@ class RoutePlanner
 
         $drive += $this->travelMinutes($position, $depot);
         $begin = $this->boardAsLateAsPossible($nodes, $begin);
+
+        for ($i = 1; $i < $count; $i++) {
+            $node = $nodes[$i];
+            if (! $node['pinned']
+                && $node['kind'] === self::DROPOFF
+                && str_starts_with($node['location'], 'addr:')) {
+                $actualArrival = $begin[$i - 1] + $this->travelMinutes($nodes[$i - 1]['location'], $node['location']);
+                if (($begin[$i] - $actualArrival) > self::MAX_CUSTOMER_DROPOFF_WAIT) {
+                    return null;
+                }
+            }
+        }
 
         $cost = $drive + $lowLoad;
         $pickedAt = [];
