@@ -182,5 +182,10 @@ class TransportPlanApiTest extends TestCase
         app(TransportPlanService::class)->planDate(self::DATE);
 
         $this->assertTrue($operations->hasDriverAssigned($booking, self::DATE));
+
+        $dashboard = $operations->getDailyDashboard(self::DATE);
+        $row = collect($dashboard['bookings'])->firstWhere('id', $booking->id);
+        $this->assertTrue($row['can_start']);
+        $this->assertNull($row['cannot_start_reason']);
     }
 }

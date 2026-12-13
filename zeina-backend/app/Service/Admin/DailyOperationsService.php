@@ -10,6 +10,7 @@ use App\Models\Worker;
 use App\Models\WorkerAbsence;
 use App\Models\User;
 use App\Models\TransportGroup;
+use App\Models\TransportLeg;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -140,6 +141,39 @@ class DailyOperationsService
                     ];
                 }
             }
+        }
+
+        // Fallback to automatic transport plan legs when no manual TransportGroup is assigned
+        $plannedLegs = TransportLeg::with(['vehicle.driver', 'trip.driver', 'pickupStop'])
+            ->whereDate('service_date', $date)
+            ->where('status', 'planned')
+            ->whereNotNull('to_booking_id')
+            ->get();
+
+        foreach ($plannedLegs as $leg) {
+            if (isset($groupLookup[$leg->to_booking_id])) {
+                continue;
+            }
+            $driver = ($leg->vehicle?->driver && $leg->vehicle->driver->status === 'active')
+                ? $leg->vehicle->driver
+                : (($leg->trip?->driver && $leg->trip->driver->status === 'active') ? $leg->trip->driver : null);
+
+            if (!$driver) {
+                continue;
+            }
+
+            $groupLookup[$leg->to_booking_id] = [
+                'group_id' => null,
+                'start_time' => $leg->service_start,
+                'departure_time' => $leg->planned_pickup_time,
+                'departure_point' => $leg->pickupStop?->label,
+                'driver_id' => $driver->id,
+                'driver_name' => $driver->name,
+                'driver_phone' => $driver->mobile ?? $driver->phone,
+                'vehicle_type' => $leg->vehicle?->type ?? $driver->vehicle_type,
+                'vehicle_plate' => $leg->vehicle?->plate ?? $driver->vehicle_plate,
+                'vehicle_capacity' => $leg->vehicle?->capacity ?? $driver->vehicle_capacity ?? 12,
+            ];
         }
 
         $bookings = $query->orderBy('start_time', 'asc')->get()->map(function ($b) use ($groupLookup, $date) {
