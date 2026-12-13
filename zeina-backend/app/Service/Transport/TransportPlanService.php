@@ -411,7 +411,9 @@ class TransportPlanService
             $result = ['routes' => [], 'unserved' => []];
             if ($vehicleList !== [] && $requests !== []) {
                 // With everybody kept in place only a few legs are open, so a short search is enough.
-                $effort = $lockUntil === self::KEEP_EVERYTHING ? 15 : null;
+                $effort = $lockUntil === self::KEEP_EVERYTHING
+                    ? 15
+                    : (count($requests) > 80 ? 20 : null);
                 $result = $this->planWithSplitting($requests, $vehicleList, $built['locations'], $seeds, $legRequest, $effort);
                 $requests = $result['requests'];
                 $legRequest = $result['leg_request'];
