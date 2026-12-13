@@ -27,9 +27,12 @@ class AuthController extends Controller
         $mobile = $request->validated()['mobile_number'];
         $cleanMobile = preg_replace('/[^0-9]/', '', $mobile);
 
+        $isSandbox = (bool) config('services.community_sms.sandbox_mode');
+        $ipMaxAttempts = $isSandbox ? 500 : (int) config('services.community_sms.otp_ip_max_attempts', 10);
+
         // 1. حماية بالـ IP لمنع هجمات الإغراق (SMS flood)
         $ipLimiterKey = 'otp_send_ip_'.$request->ip();
-        if (RateLimiter::tooManyAttempts($ipLimiterKey, 10)) {
+        if ($ipMaxAttempts > 0 && RateLimiter::tooManyAttempts($ipLimiterKey, $ipMaxAttempts)) {
             return response()->json([
                 'success' => false,
                 'message' => __('messages.otp_rate_limit_exceeded'),
@@ -47,9 +50,10 @@ class AuthController extends Controller
             ], 429);
         }
 
-        RateLimiter::hit($ipLimiterKey, 600); // 10 دقائق
+        if ($ipMaxAttempts > 0) {
+            RateLimiter::hit($ipLimiterKey, 600); // 10 دقائق
+        }
         RateLimiter::hit($limiterKey, 300);    // 5 دقائق
-        $isSandbox = config('services.community_sms.sandbox_mode');
         $otp = $isSandbox ? '123456' : rand(100000, 999999);
         Cache::put('auth_otp_'.$mobile, $otp, now()->addMinutes(10));
         $message = __('messages.otp_message', ['otp' => $otp]);

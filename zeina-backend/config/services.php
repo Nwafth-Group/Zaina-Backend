@@ -41,6 +41,7 @@ return [
     'sender'   => env('COMMUNITY_SMS_SENDER'),
     'url'      => 'https://app.community-ads.net/SendSMSAPI/api/SMSSender/SendSMS',
     'sandbox_mode' => env('SMS_SANDBOX_MODE', false),
+    'otp_ip_max_attempts' => (int) env('OTP_IP_MAX_ATTEMPTS', 10),
     ],
 
 ];
