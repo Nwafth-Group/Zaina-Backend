@@ -64,6 +64,26 @@ class TransportRulesTest extends TestCase
         $this->assertPlanIsDrivable();
     }
 
+    public function test_a_worker_rejected_only_because_of_gender_separation_reports_gender_separation(): void
+    {
+        $bus = $this->createBus(12);
+        $address = $this->createAddress(18);
+        $woman = $this->worker('female');
+        $man = $this->worker('male');
+        $this->createBooking(self::DATE, '09:00', '12:00', $address, [$woman]);
+        $this->createBooking(self::DATE, '09:00', '12:00', $address, [$man]);
+
+        $this->plan();
+
+        $manOutbound = TransportLeg::where('worker_id', $man->id)->where('type', 'outbound')->firstOrFail();
+        $this->assertSame('unserved', $manOutbound->status);
+        $this->assertSame('gender_separation', $manOutbound->unserved_reason);
+
+        $preview = app(TransportPlanService::class)->previewManualChange(self::DATE, [$manOutbound->leg_key], 'vehicle', $bus->id, 0);
+        $this->assertFalse($preview['ok']);
+        $this->assertSame('gender_separation', $preview['reason']);
+    }
+
     public function test_with_separation_switched_off_they_share_the_ride(): void
     {
         config(['transport.separate_genders' => false]);

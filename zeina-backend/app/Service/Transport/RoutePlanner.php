@@ -371,6 +371,35 @@ class RoutePlanner
         $this->balancing = $balance;
     }
 
+    /**
+     * Checks whether an unserved request could fit on the planned routes if gender separation were off.
+     *
+     * @param  array<string, mixed>  $request
+     * @param  array<int, array<string, mixed>>  $routes
+     * @param  array<string, array<string, mixed>>  $locations
+     * @param  array<int, array<string, mixed>>  $vehicles
+     */
+    public function wouldFitWithoutGenderRule(array $request, array $routes, array $locations, array $vehicles): bool
+    {
+        if (! (bool) config('transport.separate_genders', true) || $routes === []) {
+            return false;
+        }
+
+        $this->locations = $locations;
+        $this->requests[$request['id']] = $request;
+        foreach ($vehicles as $vehicle) {
+            $this->remember($vehicle);
+        }
+
+        $prev = $this->separateGenders;
+        $this->separateGenders = false;
+        try {
+            return $this->cheapestInsertion($request, $routes) !== null;
+        } finally {
+            $this->separateGenders = $prev;
+        }
+    }
+
     public function travelMinutes(string $from, string $to): int
     {
         if ($from === $to) {

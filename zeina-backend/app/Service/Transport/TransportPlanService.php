@@ -195,7 +195,7 @@ class TransportPlanService
         }
 
         $reason = match (true) {
-            ! $allSeated => 'does_not_fit',
+            ! $allSeated => $this->manualFitFailureReason($targets, $times, $mode, $vehicleId, $after),
             $newlyUnserved !== [] => 'others_lose_transport',
             default => null,
         };
@@ -823,7 +823,7 @@ class TransportPlanService
                 'dropoff_latest' => $this->toTime($leg['dropoff_latest']),
                 'status' => $leg['external'] ? 'external' : ($isPlanned ? 'planned' : 'unserved'),
                 'manual_mode' => $leg['manual_mode'],
-                'unserved_reason' => $isPlanned || $leg['external'] ? null : $this->unservedReason($leg, $built['locations'], isset($tooLate[$leg['key']])),
+                'unserved_reason' => $isPlanned || $leg['external'] ? null : $this->unservedReason($leg, $built['locations'], isset($tooLate[$leg['key']]), $result['routes'] ?? []),
                 'vehicle_id' => $isPlanned ? $place['vehicle_id'] : null,
                 'transport_trip_id' => $isPlanned ? ($place['trip_id'] ?? null) : null,
                 'pickup_stop_id' => $isPlanned ? ($place['pickup_stop_id'] ?? null) : null,
@@ -1068,12 +1068,13 @@ class TransportPlanService
     }
 
     /**
-     * Why a worker has no bus: too late to reach, no bus allowed in the customer's zone, or no room in time.
+     * Why a worker has no bus: too late to reach, no bus allowed in the customer's zone, gender separation, or no room in time.
      *
      * @param  array<string, mixed>  $leg
      * @param  array<string, array<string, mixed>>  $locations
+     * @param  array<int, array<string, mixed>>  $routes
      */
-    private function unservedReason(array $leg, array $locations, bool $tooLate): string
+    private function unservedReason(array $leg, array $locations, bool $tooLate, array $routes = []): string
     {
         if ($tooLate) {
             return 'too_late';
@@ -1089,7 +1090,47 @@ class TransportPlanService
             }
         }
 
+        if ($routes !== [] && ($leg['gender'] ?? null) !== null) {
+            $request = $this->request('G:'.$leg['key'], $leg, 1);
+            if ($this->planner->wouldFitWithoutGenderRule($request, $routes, $locations, $this->vehicleSpecs)) {
+                return 'gender_separation';
+            }
+        }
+
         return 'no_capacity';
+    }
+
+    /**
+     * @param  array<string, bool>  $targets
+     * @param  array<string, array{0: int, 1: int}>  $times
+     * @param  array<string, mixed>  $after
+     */
+    private function manualFitFailureReason(array $targets, array $times, string $mode, ?int $vehicleId, array $after): string
+    {
+        if ($mode !== TransportLegOverride::MODE_VEHICLE || $vehicleId === null) {
+            return 'does_not_fit';
+        }
+
+        $routes = $after['best'][4]['routes'] ?? [];
+        if (! isset($routes[$vehicleId])) {
+            return 'does_not_fit';
+        }
+
+        $builtLegs = array_column($after['best'][0]['legs'] ?? [], null, 'key');
+        $locations = $after['best'][0]['locations'] ?? [];
+
+        foreach (array_keys($targets) as $key) {
+            if (isset($times[$key]) || ! isset($builtLegs[$key])) {
+                continue;
+            }
+            $request = $this->request('M:'.$key, $builtLegs[$key], 1);
+            $request['vehicle_id'] = $vehicleId;
+            if ($this->planner->wouldFitWithoutGenderRule($request, [$vehicleId => $routes[$vehicleId]], $locations, $this->vehicleSpecs)) {
+                return 'gender_separation';
+            }
+        }
+
+        return 'does_not_fit';
     }
 
     /**
