@@ -144,7 +144,7 @@ class DailyOperationsService
         }
 
         // Fallback to automatic transport plan legs when no manual TransportGroup is assigned
-        $plannedLegs = TransportLeg::with(['vehicle.driver', 'trip.driver', 'pickupStop'])
+        $plannedLegs = TransportLeg::with(['vehicle.driver', 'pickupStop'])
             ->whereDate('service_date', $date)
             ->where('status', 'planned')
             ->whereNotNull('to_booking_id')
@@ -156,7 +156,7 @@ class DailyOperationsService
             }
             $driver = ($leg->vehicle?->driver && $leg->vehicle->driver->status === 'active')
                 ? $leg->vehicle->driver
-                : (($leg->trip?->driver && $leg->trip->driver->status === 'active') ? $leg->trip->driver : null);
+                : null;
 
             if (!$driver) {
                 continue;
