@@ -521,6 +521,8 @@ class CustomerBookingService
 
             $teamId = $data['team_id'] ?? null;
             if ($service->isTeamBased()) {
+                $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
+
                 if (! $teamId && ! empty($workerIds)) {
                     $firstWorker = Worker::find($workerIds[0]);
                     if ($firstWorker && $firstWorker->team_id) {
@@ -535,31 +537,59 @@ class CustomerBookingService
                     }
                 }
 
-                if (!$teamId) {
-                    $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
-                    $teams = $service->teams()->where('status', 'active')->with('workers')->get();
-                    foreach ($teams as $team) {
-                        $teamAvailableAllDates = true;
-                        foreach ($dates as $date) {
-                            if (!$conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'], null, $data['address_id'] ?? null)) {
-                                $teamAvailableAllDates = false;
-                                break;
-                            }
+                $lockTeamAssignments = function (array $teamWorkerIds) use ($dates, $times): void {
+                    if ($teamWorkerIds === []) {
+                        return;
+                    }
+                    BookingAssignment::whereIn('worker_id', $teamWorkerIds)
+                        ->where('status', 'active')
+                        ->whereHas('booking', function ($q) use ($dates, $times) {
+                            $q->whereIn('booking_date', $dates)
+                                ->whereIn('status', ['Upcoming', 'inService'])
+                                ->where(function ($timeQ) use ($times) {
+                                    $timeQ->where('start_time', '<', $times['end_str'])
+                                        ->where('end_time', '>', $times['start_str']);
+                                });
+                        })
+                        ->lockForUpdate()
+                        ->exists();
+                };
+
+                $isTeamFreeAllDates = function (Team $team) use ($conflictService, $dates, $times, $data): bool {
+                    foreach ($dates as $date) {
+                        if (! $conflictService->isTeamAvailable($team, $date, $times['start_str'], $times['end_str'], null, $data['address_id'] ?? null)) {
+                            return false;
                         }
-                        if ($teamAvailableAllDates && $team->workers->isNotEmpty()) {
-                            $teamId = $team->id;
+                    }
+                    return true;
+                };
+
+                $teamModel = null;
+                if ($teamId) {
+                    $candidate = $service->teams()->where('teams.status', 'active')->with('workers')->find($teamId);
+                    if ($candidate && $candidate->workers->isNotEmpty()) {
+                        $lockTeamAssignments($candidate->workers->pluck('id')->all());
+                        if ($isTeamFreeAllDates($candidate)) {
+                            $teamModel = $candidate;
+                        }
+                    }
+                } else {
+                    $teams = $service->teams()->where('status', 'active')->with('workers')->get();
+                    foreach ($teams as $candidate) {
+                        if ($candidate->workers->isEmpty()) {
+                            continue;
+                        }
+                        $lockTeamAssignments($candidate->workers->pluck('id')->all());
+                        if ($isTeamFreeAllDates($candidate)) {
+                            $teamModel = $candidate;
+                            $teamId = $candidate->id;
                             break;
                         }
                     }
                 }
 
-                if (empty($teamId)) {
+                if (! $teamModel || $teamModel->workers->isEmpty()) {
                     throw new \Exception(__('messages.no_teams_available') ?? 'لا يوجد فريق عمل متاح لهذا الموعد.', 422);
-                }
-
-                $teamModel = Team::with('workers')->find($teamId);
-                if (!$teamModel || $teamModel->workers->isEmpty()) {
-                    throw new \Exception('فريق العمل المحدد لا يحتوي على عمالة مسندة.', 422);
                 }
 
                 if (empty($workerIds)) {
