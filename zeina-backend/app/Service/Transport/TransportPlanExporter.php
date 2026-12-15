@@ -38,21 +38,20 @@ class TransportPlanExporter
                 $customerLeg = $stop->location_type === 'customer' ? ($off?->first() ?? $on?->first()) : null;
                 $booking = $customerLeg ? ($off?->first() ? $customerLeg->toBooking : $customerLeg->fromBooking) : null;
 
+                $locationText = match ($stop->location_type) {
+                    'depot' => 'المقر · '.$stop->label,
+                    'point' => 'نقطة تجمّع · '.$stop->label,
+                    default => trim($this->customerName($booking).' — '.$stop->label, ' —'),
+                };
+
                 $rows[] = [
                     $trip->vehicle?->name,
-                    $driver ? $driver->name.' '.$driver->mobile : 'بلا سائق',
-                    'الرحلة '.$trip->sequence,
-                    $stop->sequence,
+                    $driver ? $driver->name.' ('.$driver->mobile.')' : 'بلا سائق',
+                    'الرحلة '.$trip->sequence.' ('.$stop->sequence.')',
                     $this->time($stop->planned_arrival_time),
-                    match ($stop->location_type) {
-                        'depot' => 'المقر',
-                        'point' => 'نقطة تجمّع',
-                        default => 'عميل',
-                    },
-                    $stop->location_type === 'customer' ? $this->customerName($booking) : $stop->label,
-                    $stop->location_type === 'customer' ? $stop->label : '',
-                    $names($off),
-                    $names($on),
+                    $locationText,
+                    $names($off) ?: '—',
+                    $names($on) ?: '—',
                     $stop->load_after,
                 ];
             }
@@ -62,7 +61,7 @@ class TransportPlanExporter
             "transport_drivers_{$date}.xls",
             'كشف السائقين',
             $date,
-            ['الحافلة', 'السائق', 'الرحلة', 'المحطة', 'الوقت', 'النوع', 'المكان', 'العنوان', 'ينزل', 'يصعد', 'عدد الركاب بعد المحطة'],
+            ['الحافلة', 'السائق', 'الرحلة', 'الوقت', 'المحطة والعنوان', 'ينزل', 'يصعد', 'الحمولة'],
             $rows,
         );
     }
@@ -72,6 +71,9 @@ class TransportPlanExporter
         $rows = [];
         foreach ($this->legs($date)->sortBy([['worker_id', 'asc'], ['pickup_earliest', 'asc']]) as $leg) {
             $booking = $leg->type === TransportLeg::TYPE_OUTBOUND ? $leg->toBooking : $leg->fromBooking;
+            $pickupPlace = $leg->pickupStop?->location_type === 'customer' ? 'عند العميل' : $leg->pickupStop?->label;
+            $dropoffPlace = $leg->dropoffStop?->location_type === 'customer' ? 'عند العميل' : $leg->dropoffStop?->label;
+            $customerInfo = trim($this->customerName($booking).' — '.($booking?->address?->formatted_address ?? ''), ' —');
 
             $rows[] = [
                 $leg->worker?->name,
@@ -86,12 +88,9 @@ class TransportPlanExporter
                     'external' => 'خارج الحافلات',
                     default => 'لم تُحدَّد حافلة بعد',
                 },
-                $this->time($leg->planned_pickup_time),
-                $leg->pickupStop?->location_type === 'customer' ? 'من عند العميل' : $leg->pickupStop?->label,
-                $this->time($leg->planned_dropoff_time),
-                $leg->dropoffStop?->location_type === 'customer' ? 'عند العميل' : $leg->dropoffStop?->label,
-                $this->customerName($booking),
-                $booking?->address?->formatted_address,
+                trim($this->time($leg->planned_pickup_time).' · '.$pickupPlace, ' ·') ?: '—',
+                trim($this->time($leg->planned_dropoff_time).' · '.$dropoffPlace, ' ·') ?: '—',
+                $customerInfo ?: '—',
                 $this->time($leg->service_start).' - '.$this->time($leg->service_end),
             ];
         }
@@ -100,7 +99,7 @@ class TransportPlanExporter
             "transport_workers_{$date}.xls",
             'كشف العاملين',
             $date,
-            ['الاسم', 'الجوال', 'المشوار', 'الحافلة', 'وقت الركوب', 'مكان الركوب', 'وقت النزول', 'مكان النزول', 'العميل', 'عنوان العميل', 'وقت الخدمة'],
+            ['الاسم', 'الجوال', 'المشوار', 'الحافلة', 'الركوب', 'النزول', 'العميل والعنوان', 'وقت الخدمة'],
             $rows,
         );
     }
