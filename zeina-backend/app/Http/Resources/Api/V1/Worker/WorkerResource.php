@@ -65,6 +65,7 @@ class WorkerResource extends JsonResource
             'assigned_services' => $assignedServices,
             'services' => $assignedServices,
             'work_days' => $this->getEffectiveWorkDays(),
+            'max_daily_hours' => (int) ($this->max_daily_hours ?? 8),
             'departure_point_id' => $this->departure_point_id,
             'vacation_days' => $this->getVacationDays(),
             'image' => $media ? (new MediaResource($media))->getFileUrl() : null,

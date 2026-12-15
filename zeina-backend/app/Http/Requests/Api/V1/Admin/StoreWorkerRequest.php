@@ -33,6 +33,7 @@ class StoreWorkerRequest extends CustomFormRequest
             'services' => ['nullable', 'array'],
             'services.*' => ['exists:services,id'],
             'work_days' => ['nullable', 'array', 'min:1'],
+            'max_daily_hours' => ['nullable', 'integer', 'min:1', 'max:24'],
             'departure_point_id' => ['nullable', 'integer', 'exists:departure_points,id'],
             'work_days.*' => ['string', 'in:saturday,sunday,monday,tuesday,wednesday,thursday,friday'],
             'image' => ['nullable', 'image', 'mimes:jpeg,png,jpg,gif,svg', 'max:2048'],
@@ -135,6 +136,9 @@ class StoreWorkerRequest extends CustomFormRequest
             'image.image' => __('validation.store_worker.image_image'),
             'image.mimes' => __('validation.store_worker.image_mimes'),
             'image.max' => __('validation.store_worker.image_max'),
+            'max_daily_hours.integer' => app()->getLocale() === 'ar' ? 'يجب أن تكون ساعات العمل اليومية رقماً صحيحاً' : 'Daily work hours must be an integer',
+            'max_daily_hours.min' => app()->getLocale() === 'ar' ? 'أقل مدة لساعات العمل اليومية هي ساعة واحدة' : 'Daily work hours must be at least 1 hour',
+            'max_daily_hours.max' => app()->getLocale() === 'ar' ? 'الحد الأقصى لساعات العمل اليومية هو 24 ساعة' : 'Daily work hours cannot exceed 24 hours',
         ];
     }
 }

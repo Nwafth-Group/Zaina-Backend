@@ -133,9 +133,12 @@ class WorkerController extends Controller
     public function store(StoreWorkerRequest $request)
     {
         $data = $request->validated();
-        $create_data = collect($data)->only(['name', 'nationality', 'status', 'phone_number', 'id_number', 'address', 'gender', 'team_id', 'work_days', 'departure_point_id'])->toArray();
+        $create_data = collect($data)->only(['name', 'nationality', 'status', 'phone_number', 'id_number', 'address', 'gender', 'team_id', 'work_days', 'max_daily_hours', 'departure_point_id'])->toArray();
         if (!isset($create_data['work_days']) || empty($create_data['work_days'])) {
             $create_data['work_days'] = Worker::ALL_DAYS;
+        }
+        if (!isset($create_data['max_daily_hours'])) {
+            $create_data['max_daily_hours'] = 8;
         }
         $worker = Worker::create($create_data);
 
@@ -203,7 +206,10 @@ class WorkerController extends Controller
     public function update(UpdateWorkerRequest $request, Worker $worker)
     {
         $data = $request->validated();
-        $update_data = collect($data)->only(['name', 'nationality', 'status', 'phone_number', 'id_number', 'address', 'gender', 'team_id', 'work_days', 'departure_point_id'])->toArray();
+        $update_data = collect($data)->only(['name', 'nationality', 'status', 'phone_number', 'id_number', 'address', 'gender', 'team_id', 'work_days', 'max_daily_hours', 'departure_point_id'])->toArray();
+        if (array_key_exists('max_daily_hours', $update_data) && $update_data['max_daily_hours'] === null) {
+            $update_data['max_daily_hours'] = 8;
+        }
         $worker->update($update_data);
         if (isset($data['services'])) {
             $worker->services()->sync($data['services']);

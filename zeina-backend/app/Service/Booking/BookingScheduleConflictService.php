@@ -79,9 +79,19 @@ class BookingScheduleConflictService
             return null;
         }
 
-        return $conflicts[$worker->id] === 'overlap'
-            ? __('validation.booking_conflict.direct_overlap', ['name' => $worker->name])
-            : __('validation.booking_conflict.transition_gap_60min', ['name' => $worker->name]);
+        if ($conflicts[$worker->id] === 'overlap') {
+            return __('validation.booking_conflict.direct_overlap', ['name' => $worker->name]);
+        }
+
+        if ($conflicts[$worker->id] === 'daily_hours') {
+            $maxHours = (int) ($worker->max_daily_hours ?? 8);
+            $isAr = app()->getLocale() === 'ar';
+            return $isAr
+                ? "العامل «{$worker->name}» سيتجاوز الحد الأقصى لساعات العمل اليومية ({$maxHours} ساعات)."
+                : "Worker \"{$worker->name}\" would exceed the maximum daily working hours ({$maxHours} hours).";
+        }
+
+        return __('validation.booking_conflict.transition_gap_60min', ['name' => $worker->name]);
     }
 
     /**
@@ -150,6 +160,7 @@ class BookingScheduleConflictService
             ->get();
 
         $conflicts = [];
+        $bookedMinutes = [];
         foreach ($assignments as $assignment) {
             $b = $assignment->booking;
             if (!$b || ($conflicts[$assignment->worker_id] ?? null) === 'overlap') {
@@ -158,6 +169,7 @@ class BookingScheduleConflictService
 
             $existingStart = Carbon::parse("{$date} {$b->start_time}");
             $existingEnd = Carbon::parse("{$date} {$b->end_time}");
+            $bookedMinutes[$assignment->worker_id] = ($bookedMinutes[$assignment->worker_id] ?? 0) + $existingStart->diffInMinutes($existingEnd);
 
             // 1. Direct overlap: existingStart < newEnd && existingEnd > newStart
             if ($existingStart->lt($newEnd) && $existingEnd->gt($newStart)) {
@@ -181,6 +193,18 @@ class BookingScheduleConflictService
 
             if ($gap < $needed) {
                 $conflicts[$assignment->worker_id] = 'gap';
+            }
+        }
+
+        $newMinutes = $newStart->diffInMinutes($newEnd);
+        $maxHoursByWorker = Worker::whereIn('id', $workerIds)->pluck('max_daily_hours', 'id');
+        foreach ($workerIds as $workerId) {
+            if (isset($conflicts[$workerId])) {
+                continue;
+            }
+            $maxHours = (int) ($maxHoursByWorker->get($workerId) ?? 8);
+            if ($maxHours > 0 && (($bookedMinutes[$workerId] ?? 0) + $newMinutes) > ($maxHours * 60)) {
+                $conflicts[$workerId] = 'daily_hours';
             }
         }
 

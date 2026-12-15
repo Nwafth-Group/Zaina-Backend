@@ -23,6 +23,7 @@ class Worker extends Model
         'gender',
         'team_id',
         'work_days',
+        'max_daily_hours',
         'departure_point_id',
     ];
 
@@ -34,6 +35,7 @@ class Worker extends Model
         return [
             'avg_rating' => 'float',
             'work_days' => 'array',
+            'max_daily_hours' => 'integer',
         ];
     }
 
