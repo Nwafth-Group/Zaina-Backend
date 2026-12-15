@@ -503,20 +503,32 @@ class CustomerBookingService
         // 8. Run actual database transaction for insertion
         DB::beginTransaction();
         try {
-            // Lock database records to guard against parallel transactions (if workers provided)
+            // Lock worker rows & all active assignments on target dates to prevent TOCTOU races on overlap or daily hours
             if (!empty($workerIds)) {
+                $lockedWorkers = Worker::whereIn('id', $workerIds)->lockForUpdate()->get()->keyBy('id');
                 BookingAssignment::whereIn('worker_id', $workerIds)
                     ->where('status', 'active')
-                    ->whereHas('booking', function ($q) use ($dates, $times) {
+                    ->whereHas('booking', function ($q) use ($dates) {
                         $q->whereIn('booking_date', $dates)
-                            ->whereIn('status', ['Upcoming', 'inService'])
-                            ->where(function ($timeQ) use ($times) {
-                                $timeQ->where('start_time', '<', $times['end_str'])
-                                    ->where('end_time', '>', $times['start_str']);
-                            });
+                            ->whereIn('status', ['Upcoming', 'inService']);
                     })
                     ->lockForUpdate()
                     ->exists();
+
+                if (! $service->isTeamBased()) {
+                    $conflictService = app(\App\Service\Booking\BookingScheduleConflictService::class);
+                    foreach ($workerIds as $workerId) {
+                        $worker = $lockedWorkers->get($workerId);
+                        if (! $worker) {
+                            throw new \Exception(__('messages.no_workers_available'), 422);
+                        }
+                        foreach ($dates as $date) {
+                            if ($conflictService->checkWorkerConflict($worker, $date, $times['start_str'], $times['end_str'], null, true, $data['address_id'] ?? null)) {
+                                throw new \Exception(__('messages.no_workers_available'), 422);
+                            }
+                        }
+                    }
+                }
             }
 
             $teamId = $data['team_id'] ?? null;
@@ -537,19 +549,16 @@ class CustomerBookingService
                     }
                 }
 
-                $lockTeamAssignments = function (array $teamWorkerIds) use ($dates, $times): void {
+                $lockTeamAssignments = function (array $teamWorkerIds) use ($dates): void {
                     if ($teamWorkerIds === []) {
                         return;
                     }
+                    Worker::whereIn('id', $teamWorkerIds)->lockForUpdate()->get();
                     BookingAssignment::whereIn('worker_id', $teamWorkerIds)
                         ->where('status', 'active')
-                        ->whereHas('booking', function ($q) use ($dates, $times) {
+                        ->whereHas('booking', function ($q) use ($dates) {
                             $q->whereIn('booking_date', $dates)
-                                ->whereIn('status', ['Upcoming', 'inService'])
-                                ->where(function ($timeQ) use ($times) {
-                                    $timeQ->where('start_time', '<', $times['end_str'])
-                                        ->where('end_time', '>', $times['start_str']);
-                                });
+                                ->whereIn('status', ['Upcoming', 'inService']);
                         })
                         ->lockForUpdate()
                         ->exists();
