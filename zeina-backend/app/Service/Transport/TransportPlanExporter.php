@@ -32,6 +32,13 @@ class TransportPlanExporter
         $rows = [];
         foreach ($trips as $trip) {
             $driver = $trip->driver ?? $trip->vehicle?->driver;
+            $driverText = $driver ? $driver->name.' ('.$driver->mobile.')' : 'بلا سائق';
+            $tripWindow = $this->time($trip->planned_start_time).' - '.$this->time($trip->planned_end_time);
+
+            $rows[] = [
+                '__group' => ($trip->vehicle?->name ?? '—').' — السائق: '.$driverText.' | الرحلة '.$trip->sequence.' ('.$tripWindow.')',
+            ];
+
             foreach ($trip->stops as $stop) {
                 $on = $pickups->get($stop->id);
                 $off = $dropoffs->get($stop->id);
@@ -45,13 +52,11 @@ class TransportPlanExporter
                 };
 
                 $rows[] = [
-                    $trip->vehicle?->name,
-                    $driver ? $driver->name.' ('.$driver->mobile.')' : 'بلا سائق',
-                    'الرحلة '.$trip->sequence.' ('.$stop->sequence.')',
-                    $this->time($stop->planned_arrival_time),
+                    $stop->sequence,
+                    ['value' => $this->time($stop->planned_arrival_time), 'ltr' => true],
                     $locationText,
-                    $names($off) ?: '—',
                     $names($on) ?: '—',
+                    $names($off) ?: '—',
                     $stop->load_after,
                 ];
             }
@@ -61,7 +66,7 @@ class TransportPlanExporter
             "transport_drivers_{$date}.xls",
             'كشف السائقين',
             $date,
-            ['الحافلة', 'السائق', 'الرحلة', 'الوقت', 'المحطة والعنوان', 'ينزل', 'يصعد', 'الحمولة'],
+            ['#', 'الوقت', 'المحطة والعنوان', 'يصعد', 'ينزل', 'الحمولة'],
             $rows,
         );
     }
@@ -69,37 +74,49 @@ class TransportPlanExporter
     public function workers(string $date): StreamedResponse
     {
         $rows = [];
-        foreach ($this->legs($date)->sortBy([['worker_id', 'asc'], ['pickup_earliest', 'asc']]) as $leg) {
-            $booking = $leg->type === TransportLeg::TYPE_OUTBOUND ? $leg->toBooking : $leg->fromBooking;
-            $pickupPlace = $leg->pickupStop?->location_type === 'customer' ? 'عند العميل' : $leg->pickupStop?->label;
-            $dropoffPlace = $leg->dropoffStop?->location_type === 'customer' ? 'عند العميل' : $leg->dropoffStop?->label;
-            $customerInfo = trim($this->customerName($booking).' — '.($booking?->address?->formatted_address ?? ''), ' —');
+        $grouped = $this->legs($date)
+            ->sortBy([['worker_id', 'asc'], ['pickup_earliest', 'asc']])
+            ->groupBy('worker_id');
+
+        foreach ($grouped as $workerLegs) {
+            $first = $workerLegs->first();
+            $workerName = $first->worker?->name ?? '—';
+            $workerPhone = $first->worker?->phone_number ? ' ('.$first->worker->phone_number.')' : '';
 
             $rows[] = [
-                $leg->worker?->name,
-                $leg->worker?->phone_number,
-                match ($leg->type) {
-                    TransportLeg::TYPE_OUTBOUND => 'ذهاب إلى العميل',
-                    TransportLeg::TYPE_TRANSFER => 'تنقّل إلى عميل آخر',
-                    default => 'عودة',
-                },
-                match ($leg->status) {
-                    'planned' => $leg->vehicle?->name,
-                    'external' => 'خارج الحافلات',
-                    default => 'لم تُحدَّد حافلة بعد',
-                },
-                trim($this->time($leg->planned_pickup_time).' · '.$pickupPlace, ' ·') ?: '—',
-                trim($this->time($leg->planned_dropoff_time).' · '.$dropoffPlace, ' ·') ?: '—',
-                $customerInfo ?: '—',
-                $this->time($leg->service_start).' - '.$this->time($leg->service_end),
+                '__group' => $workerName.$workerPhone,
             ];
+
+            foreach ($workerLegs as $leg) {
+                $booking = $leg->type === TransportLeg::TYPE_OUTBOUND ? $leg->toBooking : $leg->fromBooking;
+                $pickupPlace = $leg->pickupStop?->location_type === 'customer' ? 'عند العميل' : $leg->pickupStop?->label;
+                $dropoffPlace = $leg->dropoffStop?->location_type === 'customer' ? 'عند العميل' : $leg->dropoffStop?->label;
+                $customerInfo = trim($this->customerName($booking).' — '.($booking?->address?->formatted_address ?? ''), ' —');
+
+                $rows[] = [
+                    match ($leg->type) {
+                        TransportLeg::TYPE_OUTBOUND => 'ذهاب إلى العميل',
+                        TransportLeg::TYPE_TRANSFER => 'تنقّل إلى عميل آخر',
+                        default => 'عودة',
+                    },
+                    match ($leg->status) {
+                        'planned' => $leg->vehicle?->name,
+                        'external' => 'خارج الحافلات',
+                        default => 'لم تُحدَّد حافلة بعد',
+                    },
+                    trim($this->time($leg->planned_pickup_time).' · '.$pickupPlace, ' ·') ?: '—',
+                    trim($this->time($leg->planned_dropoff_time).' · '.$dropoffPlace, ' ·') ?: '—',
+                    $customerInfo ?: '—',
+                    ['value' => $this->time($leg->service_start).' - '.$this->time($leg->service_end), 'ltr' => true],
+                ];
+            }
         }
 
         return $this->stream(
             "transport_workers_{$date}.xls",
             'كشف العاملين',
             $date,
-            ['الاسم', 'الجوال', 'المشوار', 'الحافلة', 'الركوب', 'النزول', 'العميل والعنوان', 'وقت الخدمة'],
+            ['المشوار', 'الحافلة', 'الركوب', 'النزول', 'العميل والعنوان', 'وقت الخدمة'],
             $rows,
         );
     }
@@ -141,6 +158,7 @@ class TransportPlanExporter
             echo '.brand { background-color: #E91E63; color: #FFFFFF; font-size: 18px; font-weight: bold; text-align: center; }';
             echo '.meta { background-color: #FDF2F4; color: #881337; font-weight: bold; text-align: center; }';
             echo '.head { background-color: #BE185D; color: #FFFFFF; font-weight: bold; text-align: center; }';
+            echo '.group { background-color: #FCE7F3; color: #831843; font-weight: bold; font-size: 13px; text-align: right; }';
             echo '.even { background-color: #F8FAFC; } .text { mso-number-format:"\@"; }';
             echo '</style></head><body dir="rtl"><table>';
             echo '<tr><td class="brand" colspan="'.$span.'">'.$cell($company.' - '.$title).'</td></tr>';
@@ -150,12 +168,24 @@ class TransportPlanExporter
                 echo '<th class="head">'.$cell($column).'</th>';
             }
             echo '</tr>';
-            foreach ($rows as $index => $row) {
-                echo '<tr class="'.($index % 2 ? 'even' : '').'">';
+            $rowIdx = 0;
+            foreach ($rows as $row) {
+                if (isset($row['__group'])) {
+                    echo '<tr><td class="group" colspan="'.$span.'">'.$cell($row['__group']).'</td></tr>';
+                    $rowIdx = 0;
+                    continue;
+                }
+                echo '<tr class="'.($rowIdx % 2 ? 'even' : '').'">';
                 foreach ($row as $value) {
-                    echo '<td class="text">'.$cell($value).'</td>';
+                    if (is_array($value)) {
+                        $dir = ! empty($value['ltr']) ? ' dir="ltr"' : '';
+                        echo '<td class="text"'.$dir.'>'.$cell($value['value'] ?? '').'</td>';
+                    } else {
+                        echo '<td class="text">'.$cell($value).'</td>';
+                    }
                 }
                 echo '</tr>';
+                $rowIdx++;
             }
             if ($rows === []) {
                 echo '<tr><td colspan="'.$span.'" style="text-align:center">'.$cell('لا توجد رحلات لهذا اليوم').'</td></tr>';
