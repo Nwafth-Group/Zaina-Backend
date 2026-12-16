@@ -159,7 +159,7 @@ class TransportPlanExporter
             echo '.meta { background-color: #FDF2F4; color: #881337; font-weight: bold; text-align: center; }';
             echo '.head { background-color: #BE185D; color: #FFFFFF; font-weight: bold; text-align: center; }';
             echo '.group { background-color: #FCE7F3; color: #831843; font-weight: bold; font-size: 13px; text-align: right; }';
-            echo '.spacer td { border: none; background-color: #FFFFFF; height: 12px; padding: 4px; }';
+            echo '.spacer td { border: none; background-color: #FFFFFF; height: 28px; padding: 10px; font-size: 16px; }';
             echo '.even { background-color: #F8FAFC; } .text { mso-number-format:"\@"; }';
             echo '</style></head><body dir="rtl"><table>';
             echo '<tr><td class="brand" colspan="'.$span.'">'.$cell($company.' - '.$title).'</td></tr>';
@@ -174,6 +174,7 @@ class TransportPlanExporter
             foreach ($rows as $row) {
                 if (isset($row['__group'])) {
                     if ($hasGroup) {
+                        echo '<tr class="spacer"><td colspan="'.$span.'">&nbsp;</td></tr>';
                         echo '<tr class="spacer"><td colspan="'.$span.'">&nbsp;</td></tr>';
                     }
                     $hasGroup = true;
