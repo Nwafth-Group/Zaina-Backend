@@ -35,6 +35,11 @@ class CustomerAddress extends Model
         return $this->belongsTo(ServiceZone::class, 'service_zone_id');
     }
 
+    public function bookings()
+    {
+        return $this->hasMany(Booking::class, 'address_id');
+    }
+
     public function getCityAttribute() {
         return $this->attributes['city'] ?? $this->serviceZone?->city;
     }

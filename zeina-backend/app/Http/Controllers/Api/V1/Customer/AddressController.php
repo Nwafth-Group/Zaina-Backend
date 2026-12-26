@@ -19,14 +19,14 @@ class AddressController extends Controller
 
     public function index()
     {
-        $addresses = auth()->user()->addresses()->with(['serviceZone'])->latest()->get();
+        $addresses = auth()->user()->addresses()->where('is_active', true)->with(['serviceZone'])->latest()->get();
         return $this->successResponse(AddressResource::collection($addresses), __('messages.addresses_fetched_successfully'));
     }
 
     public function store(CustomerAddressRequest $request)
     {
         $user = auth()->user();
-        $isFirstAddress = $user->addresses()->count() === 0;
+        $isFirstAddress = $user->addresses()->where('is_active', true)->count() === 0;
         $isDefault = $isFirstAddress ? true : ($request->is_default ?? false);
 
         $validated = $request->validated();
@@ -95,7 +95,7 @@ class AddressController extends Controller
                 $user->addresses()->update(['is_default' => false]);
             }
 
-            if (!$isDefault && $address->is_default && $user->addresses()->count() > 1) {
+            if (!$isDefault && $address->is_default && $user->addresses()->where('is_active', true)->count() > 1) {
                  return $this->errorResponse(__('messages.cannot_remove_default'), 400);
             }
 
@@ -119,20 +119,32 @@ class AddressController extends Controller
     public function destroy($id)
     {
         $user = auth()->user();
-        $address = $user->addresses()->findOrFail($id);
+        $address = $user->addresses()->where('is_active', true)->findOrFail($id);
 
-        if ($address->is_default && $user->addresses()->count() > 1) {
+        if ($address->is_default && $user->addresses()->where('is_active', true)->count() > 1) {
             return $this->errorResponse(__('messages.cannot_delete_default_address'), 400);
         }
-        $address->delete();
-       
+
+        if ($address->bookings()->whereIn('status', ['Upcoming', 'inService'])->exists()) {
+            $msg = app()->getLocale() === 'ar'
+                ? 'لا يمكن حذف هذا العنوان لوجود حجوزات قادمة أو قيد التنفيذ مرتبطة به.'
+                : 'Cannot delete this address because it is linked to upcoming or in-service bookings.';
+            return $this->errorResponse($msg, 422);
+        }
+
+        if ($address->bookings()->exists()) {
+            $address->update(['is_active' => false, 'is_default' => false]);
+        } else {
+            $address->delete();
+        }
+
         return $this->successResponse(null, __('messages.address_deleted_successfully'));
     }
 
     public function setDefault($id)
     {
         $user = auth()->user();
-        $address = $user->addresses()->findOrFail($id);
+        $address = $user->addresses()->where('is_active', true)->findOrFail($id);
 
         DB::beginTransaction();
         try {
